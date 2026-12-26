@@ -86,8 +86,9 @@ public class UpdateChecker {
             DebugLogger.log(String.format("UPDATE_CHECK_START currentVersion=%s source=GITHUB url=%s",
                     installedVersion, OFFICIAL_API_URL));
 
+            HttpURLConnection conn = null;
             try {
-                HttpURLConnection conn = (HttpURLConnection) URI.create(OFFICIAL_API_URL).toURL().openConnection();
+                conn = (HttpURLConnection) URI.create(OFFICIAL_API_URL).toURL().openConnection();
                 conn.setRequestMethod("GET");
                 conn.setConnectTimeout(TIMEOUT_MS);
                 conn.setReadTimeout(TIMEOUT_MS);
@@ -109,8 +110,10 @@ public class UpdateChecker {
                 }
 
                 // Verify not draft / prerelease if flagged
-                boolean isDraft = json.has("draft") && json.get("draft").getAsBoolean();
-                boolean isPrerelease = json.has("prerelease") && json.get("prerelease").getAsBoolean();
+                boolean isDraft = json.has("draft") && json.get("draft").isJsonPrimitive()
+                        && json.get("draft").getAsBoolean();
+                boolean isPrerelease = json.has("prerelease") && json.get("prerelease").isJsonPrimitive()
+                        && json.get("prerelease").getAsBoolean();
 
                 String rawTag = json.get("tag_name").getAsString();
                 String latestVersion = cleanVersion(rawTag);
@@ -127,7 +130,7 @@ public class UpdateChecker {
                 DebugLogger.log(String.format("UPDATE_CHECK_RESPONSE latestVersion=%s releaseUrl=%s draft=%b prerelease=%b",
                         latestVersion, releaseUrl, isDraft, isPrerelease));
 
-                boolean updateAvailable = !isDraft && compareVersions(latestVersion, installedVersion) > 0;
+                boolean updateAvailable = !isDraft && !isPrerelease && compareVersions(latestVersion, installedVersion) > 0;
                 Status status = updateAvailable ? Status.UPDATE_AVAILABLE : Status.UP_TO_DATE;
 
                 CheckResult result = new CheckResult(
@@ -168,6 +171,10 @@ public class UpdateChecker {
                 );
                 this.cachedResult = failedResult;
                 return failedResult;
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
             }
         });
     }

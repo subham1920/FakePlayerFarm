@@ -32,7 +32,6 @@ import org.bukkit.entity.Player;
 import org.bukkit.metadata.FixedMetadataValue;
 import org.bukkit.plugin.Plugin;
 
-import java.util.EnumSet;
 import java.util.UUID;
 import java.util.logging.Level;
 
@@ -40,8 +39,9 @@ import java.util.logging.Level;
  * Wraps a NMS {@link ServerPlayer} to create a fake player entity that behaves
  * identically to a real player for chunk loading and mob spawning mechanics.
  * <p>
- * The dummy player is injected into the server's player list via
- * {@link net.minecraft.server.players.PlayerList#placeNewPlayer}.
+ * The dummy player is injected directly into {@link ServerLevel} and {@link net.minecraft.server.level.ChunkMap}
+ * (bypassing {@link net.minecraft.server.players.PlayerList}) so third-party plugins never
+ * confuse fake players with real online players.
  * Supports multiple dummies per owner with unique session UUIDs.
  * </p>
  */
@@ -62,7 +62,7 @@ public class DummyPlayer {
     /** The authentication cookie used during placeNewPlayer. */
     private final CommonListenerCookie cookie;
 
-    private boolean spawned = false;
+    private volatile boolean spawned = false;
 
     /**
      * Creates a new DummyPlayer with full customization support.
@@ -79,10 +79,13 @@ public class DummyPlayer {
 
         MinecraftServer server = ((CraftServer) Bukkit.getServer()).getServer();
         ServerLevel level = ((CraftWorld) location.getWorld()).getHandle();
-        // Create GameProfile with unique UUID and exact username (no extra trailing characters!)
+        // Create GameProfile with unique UUID, exact username, and dedicated mutable PropertyMap
+        // (avoids sharing AuthLib's global PropertyMap.EMPTY singleton)
         UUID dummyUUID = generateDummyUUID(ownerUUID, this.sessionId);
         String dummyProfileName = generateProfileName(customName != null ? customName : ownerName);
-        GameProfile profile = new GameProfile(dummyUUID, dummyProfileName);
+        com.mojang.authlib.properties.PropertyMap profileProperties =
+                new com.mojang.authlib.properties.PropertyMap(com.google.common.collect.HashMultimap.create());
+        GameProfile profile = new GameProfile(dummyUUID, dummyProfileName, profileProperties);
 
         // Create ClientInformation with default settings
         ClientInformation clientInfo = ClientInformation.createDefault();
@@ -97,11 +100,9 @@ public class DummyPlayer {
         handle.setYBodyRot(location.getYaw());
         handle.setOldPosAndRot();
 
-        // Set up spoofed network connection
+        // Set up spoofed network connection using cross-version factory (compatible with 26.1 - 26.4.1)
         this.connection = createSpoofedConnection();
-        java.util.Set<String> channels = java.util.concurrent.ConcurrentHashMap.newKeySet();
-        this.cookie = new CommonListenerCookie(profile, 0, clientInfo, false, "vanilla",
-                channels, new io.papermc.paper.util.KeepAlive());
+        this.cookie = CommonListenerCookie.createInitial(profile, false);
         setupMockPacketListener(server);
 
         // Tag with standard NPC metadata for compatibility with voicechat, anticheats, and auth plugins
@@ -109,9 +110,9 @@ public class DummyPlayer {
 
         // Load skin asynchronously (custom skin if specified, else owner's skin)
         if (skinName != null && !skinName.trim().isEmpty()) {
-            loadCustomSkin(skinName.trim(), profile);
+            loadCustomSkin(skinName.trim());
         } else {
-            loadOwnerSkin(profile);
+            loadOwnerSkin();
         }
     }
 
@@ -195,16 +196,23 @@ public class DummyPlayer {
     /**
      * Loads a custom skin by player username.
      */
-    private void loadCustomSkin(String username, GameProfile profile) {
+    private void loadCustomSkin(String username) {
+        final String expectedSkin = username;
         SkinUtil.fetchSkinByNameAsync(username, (Property textures) -> {
+            if (handle == null || handle.isRemoved()) {
+                return;
+            }
+            if (!expectedSkin.equals(this.skinName)) {
+                return;
+            }
             if (textures != null) {
-                SkinUtil.applySkin(profile, textures);
+                SkinUtil.applySkin(handle.getGameProfile(), textures);
                 if (spawned) {
                     resendPlayerInfoToAll();
                 }
             } else {
                 // Fallback to owner skin
-                loadOwnerSkin(profile);
+                loadOwnerSkin();
             }
         }, plugin);
     }
@@ -212,10 +220,17 @@ public class DummyPlayer {
     /**
      * Loads the owner's skin asynchronously and applies it to the GameProfile.
      */
-    private void loadOwnerSkin(GameProfile profile) {
+    private void loadOwnerSkin() {
+        final String expectedSkin = this.skinName;
         SkinUtil.fetchSkinAsync(ownerUUID, (Property textures) -> {
+            if (handle == null || handle.isRemoved()) {
+                return;
+            }
+            if (!java.util.Objects.equals(expectedSkin, this.skinName)) {
+                return;
+            }
             if (textures != null) {
-                SkinUtil.applySkin(profile, textures);
+                SkinUtil.applySkin(handle.getGameProfile(), textures);
 
                 // If already spawned, re-send entity and player info packets to update skin in viewports
                 if (spawned) {
@@ -262,10 +277,10 @@ public class DummyPlayer {
     private void updateGameProfileName(String newProfileName) {
         try {
             GameProfile current = handle.getGameProfile();
-            GameProfile updated = new GameProfile(current.id(), newProfileName);
-            for (var entry : current.properties().entries()) {
-                updated.properties().put(entry.getKey(), entry.getValue());
-            }
+            com.google.common.collect.Multimap<String, Property> copied =
+                    com.google.common.collect.HashMultimap.create(current.properties());
+            GameProfile updated = new GameProfile(current.id(), newProfileName,
+                    new com.mojang.authlib.properties.PropertyMap(copied));
 
             java.lang.reflect.Field gameProfileField = null;
             Class<?> clazz = net.minecraft.world.entity.player.Player.class;
@@ -293,9 +308,9 @@ public class DummyPlayer {
     public void setSkinByName(String newSkinUsername) {
         this.skinName = (newSkinUsername != null && !newSkinUsername.trim().isEmpty()) ? newSkinUsername.trim() : null;
         if (this.skinName != null) {
-            loadCustomSkin(this.skinName, handle.getGameProfile());
+            loadCustomSkin(this.skinName);
         } else {
-            loadOwnerSkin(handle.getGameProfile());
+            loadOwnerSkin();
         }
     }
 
@@ -308,8 +323,18 @@ public class DummyPlayer {
     }
 
     /**
-     * Spawns the dummy player into the world using placeNewPlayer.
-     * Writes pre-spawn playerdata to guarantee correct initial placement in the target chunk.
+     * Spawns the dummy player directly into the target {@link ServerLevel} and {@link net.minecraft.server.level.ChunkMap}
+     * without registering in {@link net.minecraft.server.players.PlayerList}.
+     * <p>
+     * Bypassing {@code PlayerList.placeNewPlayer()} guarantees:
+     * <ul>
+     *   <li>No {@code PlayerJoinEvent} is fired (prevents fake join announcements and plugin hooks)</li>
+     *   <li>No entry in {@code PlayerList.players}, {@code playersByName}, or {@code playersByUUID}
+     *       (prevents name collisions, CMI/Spark/TAB confusion, and fake online player counts)</li>
+     *   <li>Full chunk-loading tickets, random block ticks, and natural mob spawning via
+     *       {@code handle.moonrise$setRealPlayer(true)} and {@code ServerLevel.addNewPlayer(handle)}</li>
+     * </ul>
+     * </p>
      */
     public void spawn() {
         if (spawned) {
@@ -324,40 +349,23 @@ public class DummyPlayer {
             DebugLogger.lifecycle(sessionId.toString(), "SPAWN_START",
                     String.format("Spawning dummy for %s at %s", ownerName, formatLocation()));
 
-            // Pre-write playerdata with exact location so placeNewPlayer spawns directly in target chunk
-            writeInitialPlayerData(handle.getUUID(), spawnLocation);
+            // Mark as a real player for Moonrise chunk loading & random block ticking,
+            // while remaining completely isolated from PlayerList.
+            handle.moonrise$setRealPlayer(true);
+            handle.suppressTrackerForLogin = false;
 
-            // Pre-set NMS position
-            handle.setPos(spawnLocation.getX(), spawnLocation.getY(), spawnLocation.getZ());
-            handle.setRot(spawnLocation.getYaw(), spawnLocation.getPitch());
-            handle.setOldPosAndRot();
-
-            // Inject the player into the server list and world
-            server.getPlayerList().placeNewPlayer(connection, handle, cookie);
-
-            // Isolate dummy from PlayerList.players so Bukkit.getOnlinePlayers() only contains
-            // real players, preventing duplicate key collisions in Spark, ping monitors, and player lookups
-            server.getPlayerList().getPlayers().remove(handle);
-
-            // Authoritatively place and teleport the dummy to spawnLocation in case placeNewPlayer shifted or defaulted location
-            handle.teleportTo(level, spawnLocation.getX(), spawnLocation.getY(), spawnLocation.getZ(),
-                    java.util.Collections.emptySet(), spawnLocation.getYaw(), spawnLocation.getPitch(), true);
+            // Pre-set NMS position and rotation
             handle.setPos(spawnLocation.getX(), spawnLocation.getY(), spawnLocation.getZ());
             handle.setRot(spawnLocation.getYaw(), spawnLocation.getPitch());
             handle.setYHeadRot(spawnLocation.getYaw());
             handle.setYBodyRot(spawnLocation.getYaw());
             handle.setOldPosAndRot();
 
-            // Reset connection teleport state to prevent pending unconfirmed teleport
-            if (handle.connection != null) {
-                handle.connection.resetPosition();
-            }
-
-            // Post-spawn configuration
+            // Configure player state before adding to level (use Bukkit API for 26.1-26.3+ compatibility)
             handle.setGameMode(GameType.SURVIVAL);
-            handle.setInvulnerable(true);
-            handle.setNoGravity(true);
-            handle.setSilent(true);
+            handle.getBukkitEntity().setInvulnerable(true);
+            handle.getBukkitEntity().setGravity(false);
+            handle.getBukkitEntity().setSilent(true);
             handle.getBukkitEntity().setCollidable(false);
             handle.getBukkitEntity().setAffectsSpawning(true);
 
@@ -370,14 +378,19 @@ public class DummyPlayer {
             // Re-apply NPC metadata tags to Bukkit entity
             applyNpcMetadata();
 
-            // Set clean tab list display name & nametag using Adventure API
+            // Add directly to ServerLevel (registers in EntityLookup, ServerLevel.players, and ChunkMap/Moonrise)
+            level.addNewPlayer(handle);
+
+            // Reset connection teleport state to prevent pending unconfirmed teleport
+            if (handle.connection != null) {
+                handle.connection.resetPosition();
+            }
+
+            // Set clean display name & nametag using Adventure API (hidden from TAB via listed=false)
             String displayName = getFormattedDisplayName();
             handle.getBukkitEntity().playerListName(net.kyori.adventure.text.Component.text(displayName));
             handle.getBukkitEntity().customName(net.kyori.adventure.text.Component.text(displayName));
             handle.getBukkitEntity().setCustomNameVisible(true);
-
-            // Register Scoreboard Team for in-world nametag display ([AFK] prefix)
-            updateScoreboardTeam();
 
             // Update ChunkMap tracking to target location
             try {
@@ -407,64 +420,7 @@ public class DummyPlayer {
     }
 
     /**
-     * Writes pre-configured playerdata NBT file for the dummy to guarantee
-     * placeNewPlayer spawns directly at the target location instead of world spawn.
-     */
-    private void writeInitialPlayerData(UUID uuid, Location loc) {
-        try {
-            MinecraftServer server = ((CraftServer) Bukkit.getServer()).getServer();
-            java.io.File worldFolder = server.getWorldPath(net.minecraft.world.level.storage.LevelResource.PLAYER_DATA_DIR).toFile();
-            if (!worldFolder.exists()) {
-                worldFolder.mkdirs();
-            }
-            java.io.File playerFile = new java.io.File(worldFolder, uuid + ".dat");
-
-            net.minecraft.nbt.CompoundTag root = new net.minecraft.nbt.CompoundTag();
-
-            net.minecraft.nbt.ListTag posList = new net.minecraft.nbt.ListTag();
-            posList.add(net.minecraft.nbt.DoubleTag.valueOf(loc.getX()));
-            posList.add(net.minecraft.nbt.DoubleTag.valueOf(loc.getY()));
-            posList.add(net.minecraft.nbt.DoubleTag.valueOf(loc.getZ()));
-            root.put("Pos", posList);
-
-            net.minecraft.nbt.ListTag rotList = new net.minecraft.nbt.ListTag();
-            rotList.add(net.minecraft.nbt.FloatTag.valueOf(loc.getYaw()));
-            rotList.add(net.minecraft.nbt.FloatTag.valueOf(loc.getPitch()));
-            root.put("Rotation", rotList);
-
-            net.minecraft.nbt.ListTag motionList = new net.minecraft.nbt.ListTag();
-            motionList.add(net.minecraft.nbt.DoubleTag.valueOf(0.0));
-            motionList.add(net.minecraft.nbt.DoubleTag.valueOf(0.0));
-            motionList.add(net.minecraft.nbt.DoubleTag.valueOf(0.0));
-            root.put("Motion", motionList);
-
-            root.putString("Dimension", loc.getWorld().getKey().toString());
-            root.putFloat("FallDistance", 0.0f);
-            root.putShort("Fire", (short) 0);
-            root.putShort("Air", (short) 300);
-            root.putBoolean("OnGround", true);
-            root.putBoolean("Invulnerable", true);
-            root.putInt("playerGameType", 0);
-            root.putInt("DataVersion", net.minecraft.SharedConstants.getCurrentVersion().dataVersion().version());
-
-            net.minecraft.nbt.CompoundTag bukkitTag = new net.minecraft.nbt.CompoundTag();
-            UUID worldUUID = loc.getWorld().getUID();
-            bukkitTag.putLong("worldLow", worldUUID.getLeastSignificantBits());
-            bukkitTag.putLong("worldHigh", worldUUID.getMostSignificantBits());
-            bukkitTag.putString("world", loc.getWorld().getName());
-            root.put("bukkit", bukkitTag);
-
-            net.minecraft.nbt.NbtIo.writeCompressed(root, playerFile.toPath());
-            DebugLogger.storage("WRITE", playerFile.getAbsolutePath(),
-                    String.format("Wrote pre-spawn playerdata for %s at %s", uuid, loc));
-        } catch (Throwable e) {
-            DebugLogger.log("Warning: Failed to write pre-spawn playerdata for " + uuid + ": " + e.getMessage());
-        }
-    }
-
-    /**
-     * Deletes any stale playerdata file for the given UUID to prevent
-     * placeNewPlayer from loading old coordinates or state.
+     * Deletes any stale playerdata file for the given UUID left over from prior versions.
      */
     private void deletePlayerData(UUID uuid) {
         try {
@@ -550,6 +506,13 @@ public class DummyPlayer {
                 nmsTeam = nmsScoreboard.addPlayerTeam(teamName);
             }
             nmsTeam.setPlayerPrefix(net.minecraft.network.chat.Component.literal("[AFK] ").withStyle(net.minecraft.ChatFormatting.GRAY));
+            java.util.List<String> staleNmsEntries = new java.util.ArrayList<>();
+            for (String entry : new java.util.HashSet<>(nmsTeam.getPlayers())) {
+                if (!entry.equals(currentScoreboardName)) {
+                    nmsScoreboard.removePlayerFromTeam(entry, nmsTeam);
+                    staleNmsEntries.add(entry);
+                }
+            }
             if (!nmsTeam.getPlayers().contains(currentScoreboardName)) {
                 nmsScoreboard.addPlayerToTeam(currentScoreboardName, nmsTeam);
             }
@@ -558,9 +521,13 @@ public class DummyPlayer {
             ClientboundSetPlayerTeamPacket addPlayerPacket = ClientboundSetPlayerTeamPacket.createPlayerPacket(nmsTeam, currentScoreboardName, ClientboundSetPlayerTeamPacket.Action.ADD);
 
             for (Player player : Bukkit.getOnlinePlayers()) {
+                if (isNPC(player)) continue;
                 ServerPlayer nmsPlayer = ((CraftPlayer) player).getHandle();
                 if (nmsPlayer.connection != null) {
                     nmsPlayer.connection.send(addTeamPacket);
+                    for (String staleEntry : staleNmsEntries) {
+                        nmsPlayer.connection.send(ClientboundSetPlayerTeamPacket.createPlayerPacket(nmsTeam, staleEntry, ClientboundSetPlayerTeamPacket.Action.REMOVE));
+                    }
                     nmsPlayer.connection.send(addPlayerPacket);
                 }
             }
@@ -571,15 +538,42 @@ public class DummyPlayer {
     }
 
     /**
-     * Removes the dummy's Scoreboard Team upon removal.
+     * Removes the dummy's Scoreboard Team from main, per-player, and NMS scoreboards upon removal.
      */
     private void removeScoreboardTeam() {
+        String teamName = getTeamName();
         try {
-            org.bukkit.scoreboard.Scoreboard scoreboard = Bukkit.getScoreboardManager().getMainScoreboard();
-            String teamName = getTeamName();
-            org.bukkit.scoreboard.Team team = scoreboard.getTeam(teamName);
-            if (team != null) {
-                team.unregister();
+            org.bukkit.scoreboard.Scoreboard mainScoreboard = Bukkit.getScoreboardManager().getMainScoreboard();
+            org.bukkit.scoreboard.Team mainTeam = mainScoreboard.getTeam(teamName);
+            if (mainTeam != null) {
+                mainTeam.unregister();
+            }
+
+            for (Player player : Bukkit.getOnlinePlayers()) {
+                try {
+                    org.bukkit.scoreboard.Scoreboard pScoreboard = player.getScoreboard();
+                    if (pScoreboard != null && pScoreboard != mainScoreboard) {
+                        org.bukkit.scoreboard.Team pTeam = pScoreboard.getTeam(teamName);
+                        if (pTeam != null) {
+                            pTeam.unregister();
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+
+            MinecraftServer server = ((CraftServer) Bukkit.getServer()).getServer();
+            net.minecraft.world.scores.Scoreboard nmsScoreboard = server.getScoreboard();
+            net.minecraft.world.scores.PlayerTeam nmsTeam = nmsScoreboard.getPlayerTeam(teamName);
+            if (nmsTeam != null) {
+                ClientboundSetPlayerTeamPacket removeTeamPacket = ClientboundSetPlayerTeamPacket.createRemovePacket(nmsTeam);
+                nmsScoreboard.removePlayerTeam(nmsTeam);
+                for (Player player : Bukkit.getOnlinePlayers()) {
+                    if (isNPC(player)) continue;
+                    ServerPlayer nmsPlayer = ((CraftPlayer) player).getHandle();
+                    if (nmsPlayer.connection != null) {
+                        nmsPlayer.connection.send(removeTeamPacket);
+                    }
+                }
             }
         } catch (Throwable e) {
             DebugLogger.log("Warning: Failed to remove scoreboard team for dummy: " + e.getMessage());
@@ -615,6 +609,8 @@ public class DummyPlayer {
                     java.util.Set.of(), newLocation.getYaw(), newLocation.getPitch(), true);
             handle.setYHeadRot(newLocation.getYaw());
             handle.setYBodyRot(newLocation.getYaw());
+            // Ensure players in the new world receive info/spawn packets cleanly
+            resendPlayerInfoToAll();
         } else {
             // Same world authoritative moveTo
             handle.setPos(newLocation.getX(), newLocation.getY(), newLocation.getZ());
@@ -648,6 +644,7 @@ public class DummyPlayer {
         ClientboundMoveEntityPacket.Rot rotPacket = new ClientboundMoveEntityPacket.Rot(handle.getId(), headYawByte, pitchByte, handle.onGround());
 
         for (Player p : newLocation.getWorld().getPlayers()) {
+            if (isNPC(p)) continue;
             ServerPlayer nmsP = ((CraftPlayer) p).getHandle();
             if (nmsP.connection != null && !nmsP.getUUID().equals(handle.getUUID())) {
                 nmsP.connection.send(tpPacket);
@@ -667,7 +664,7 @@ public class DummyPlayer {
     }
 
     /**
-     * Re-sends player info and entity spawn packets to all online players to refresh the skin and model.
+     * Re-sends player info (unlisted from TAB) and entity spawn packets to real players to refresh skin and model.
      */
     private void resendPlayerInfoToAll() {
         if (!spawned || handle == null) return;
@@ -678,17 +675,10 @@ public class DummyPlayer {
         // 2. Remove profile from client player-info cache (forces client to reload skin upon ADD_PLAYER)
         ClientboundPlayerInfoRemovePacket removeInfoPacket = new ClientboundPlayerInfoRemovePacket(java.util.List.of(handle.getUUID()));
 
-        // 3. Add updated profile and skin properties to client player-info map
-        ClientboundPlayerInfoUpdatePacket addInfoPacket = new ClientboundPlayerInfoUpdatePacket(
-                EnumSet.of(
-                        ClientboundPlayerInfoUpdatePacket.Action.ADD_PLAYER,
-                        ClientboundPlayerInfoUpdatePacket.Action.UPDATE_LISTED,
-                        ClientboundPlayerInfoUpdatePacket.Action.UPDATE_DISPLAY_NAME,
-                        ClientboundPlayerInfoUpdatePacket.Action.UPDATE_GAME_MODE,
-                        ClientboundPlayerInfoUpdatePacket.Action.UPDATE_LATENCY
-                ),
-                java.util.List.of(handle)
-        );
+        // 3. Add updated profile & skin properties with listed=false so the dummy renders in-world
+        // without appearing in the TAB player list.
+        ClientboundPlayerInfoUpdatePacket addInfoPacket =
+                ClientboundPlayerInfoUpdatePacket.createSinglePlayerInitializing(handle, false);
 
         // 4. Re-spawn entity at updated coordinates
         ClientboundAddEntityPacket spawnPacket = new ClientboundAddEntityPacket(
@@ -712,16 +702,21 @@ public class DummyPlayer {
                 ? new ClientboundSetEntityDataPacket(handle.getId(), nonDefault)
                 : null;
 
-        // Broadcast to all online players
+        org.bukkit.World dummyWorld = spawnLocation != null ? spawnLocation.getWorld() : null;
+
+        // Broadcast to all real online players (entity spawn only to players in the same world)
         for (Player player : Bukkit.getOnlinePlayers()) {
+            if (isNPC(player)) continue;
             ServerPlayer nmsPlayer = ((CraftPlayer) player).getHandle();
             if (nmsPlayer.connection != null) {
                 nmsPlayer.connection.send(removeEntitiesPacket);
                 nmsPlayer.connection.send(removeInfoPacket);
                 nmsPlayer.connection.send(addInfoPacket);
-                nmsPlayer.connection.send(spawnPacket);
-                if (metaPacket != null) {
-                    nmsPlayer.connection.send(metaPacket);
+                if (dummyWorld == null || dummyWorld.equals(player.getWorld())) {
+                    nmsPlayer.connection.send(spawnPacket);
+                    if (metaPacket != null) {
+                        nmsPlayer.connection.send(metaPacket);
+                    }
                 }
             }
         }
@@ -731,20 +726,43 @@ public class DummyPlayer {
     }
 
     /**
-     * Cleanly removes the dummy from the server.
+     * Cleanly removes the dummy from the server without firing PlayerQuitEvent or touching PlayerList.
      */
     public void remove() {
         if (!spawned) return;
 
         try {
-            // Clean up scoreboard team
+            // Clean up scoreboard teams across all scoreboards
             removeScoreboardTeam();
 
-            // Clean up temporary playerdata
+            // Clean up any legacy temporary playerdata file if present
             deletePlayerData(handle.getUUID());
 
+            // Remove entity and unlisted player info entry from all clients
+            ClientboundRemoveEntitiesPacket removeEntitiesPacket = new ClientboundRemoveEntitiesPacket(handle.getId());
+            ClientboundPlayerInfoRemovePacket removeInfoPacket = new ClientboundPlayerInfoRemovePacket(java.util.List.of(handle.getUUID()));
+            for (Player player : Bukkit.getOnlinePlayers()) {
+                if (isNPC(player)) continue;
+                ServerPlayer nmsPlayer = ((CraftPlayer) player).getHandle();
+                if (nmsPlayer.connection != null) {
+                    nmsPlayer.connection.send(removeEntitiesPacket);
+                    nmsPlayer.connection.send(removeInfoPacket);
+                }
+            }
+
+            // Remove directly from ServerLevel (unregisters EntityLookup, ServerLevel.players, ChunkMap, and Moonrise tickets)
+            ServerLevel level = (ServerLevel) handle.level();
+            level.removePlayerImmediately(handle, Entity.RemovalReason.DISCARDED);
+
+            // Clean up any accidental PlayerList references just in case
             MinecraftServer server = ((CraftServer) Bukkit.getServer()).getServer();
-            server.getPlayerList().remove(handle);
+            server.getPlayerList().getPlayers().remove(handle);
+
+            // Close spoofed Netty channel
+            if (connection != null && connection.channel != null && connection.channel.isOpen()) {
+                connection.channel.close();
+            }
+
             spawned = false;
             DebugLogger.log(String.format("[UNREGISTRATION] dummy=%s profileUUID=%s profileName=%s entityId=%d reason=despawn",
                     sessionId, handle.getUUID(), handle.getGameProfile().name(), handle.getId()));
@@ -764,7 +782,7 @@ public class DummyPlayer {
     }
 
     /**
-     * Emergency fallback removal in case PlayerList.remove() throws.
+     * Emergency fallback removal in case normal removal throws.
      */
     private void server_fallbackRemove() {
         removeScoreboardTeam();
@@ -774,15 +792,18 @@ public class DummyPlayer {
         server.getPlayerList().getPlayers().remove(handle);
         ServerLevel level = (ServerLevel) handle.level();
         level.removePlayerImmediately(handle, Entity.RemovalReason.DISCARDED);
+        if (connection != null && connection.channel != null && connection.channel.isOpen()) {
+            connection.channel.close();
+        }
         spawned = false;
         plugin.getLogger().warning("Used fallback removal for dummy " + ownerName);
     }
 
     /**
-     * Sends spawn packets to a specific player (e.g. on join).
+     * Sends spawn packets to a specific real player (e.g. on join).
      */
     public void sendSpawnPacketsTo(Player player) {
-        if (!spawned || handle == null || player == null || !player.isOnline()) return;
+        if (!spawned || handle == null || player == null || !player.isOnline() || isNPC(player)) return;
 
         ServerPlayer nmsPlayer = ((CraftPlayer) player).getHandle();
         if (nmsPlayer.connection == null) return;
@@ -800,37 +821,32 @@ public class DummyPlayer {
             }
         } catch (Throwable ignored) {}
 
-        ClientboundPlayerInfoUpdatePacket infoPacket = new ClientboundPlayerInfoUpdatePacket(
-                EnumSet.of(
-                        ClientboundPlayerInfoUpdatePacket.Action.ADD_PLAYER,
-                        ClientboundPlayerInfoUpdatePacket.Action.UPDATE_LISTED,
-                        ClientboundPlayerInfoUpdatePacket.Action.UPDATE_DISPLAY_NAME,
-                        ClientboundPlayerInfoUpdatePacket.Action.UPDATE_GAME_MODE,
-                        ClientboundPlayerInfoUpdatePacket.Action.UPDATE_LATENCY
-                ),
-                java.util.List.of(handle)
-        );
-
-        ClientboundAddEntityPacket spawnPacket = new ClientboundAddEntityPacket(
-                handle.getId(),
-                handle.getUUID(),
-                handle.getX(),
-                handle.getY(),
-                handle.getZ(),
-                handle.getXRot(),
-                handle.getYRot(),
-                handle.getType(),
-                0,
-                Vec3.ZERO,
-                handle.getYHeadRot()
-        );
-
+        ClientboundPlayerInfoUpdatePacket infoPacket =
+                ClientboundPlayerInfoUpdatePacket.createSinglePlayerInitializing(handle, false);
         nmsPlayer.connection.send(infoPacket);
-        nmsPlayer.connection.send(spawnPacket);
 
-        var nonDefault = handle.getEntityData().getNonDefaultValues();
-        if (nonDefault != null && !nonDefault.isEmpty()) {
-            nmsPlayer.connection.send(new ClientboundSetEntityDataPacket(handle.getId(), nonDefault));
+        org.bukkit.World dummyWorld = spawnLocation != null ? spawnLocation.getWorld() : null;
+        if (dummyWorld == null || dummyWorld.equals(player.getWorld())) {
+            ClientboundAddEntityPacket spawnPacket = new ClientboundAddEntityPacket(
+                    handle.getId(),
+                    handle.getUUID(),
+                    handle.getX(),
+                    handle.getY(),
+                    handle.getZ(),
+                    handle.getXRot(),
+                    handle.getYRot(),
+                    handle.getType(),
+                    0,
+                    Vec3.ZERO,
+                    handle.getYHeadRot()
+            );
+
+            nmsPlayer.connection.send(spawnPacket);
+
+            var nonDefault = handle.getEntityData().getNonDefaultValues();
+            if (nonDefault != null && !nonDefault.isEmpty()) {
+                nmsPlayer.connection.send(new ClientboundSetEntityDataPacket(handle.getId(), nonDefault));
+            }
         }
     }
 

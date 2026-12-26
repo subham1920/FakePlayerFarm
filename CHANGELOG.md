@@ -2,6 +2,45 @@
 
 All notable changes to the AFKDummy (FakePlayerFarm) plugin are documented in this file.
 
+## [1.0.5] - 2026-12-26
+
+### ✨ Added
+- **Minecraft / Paper `26.4` & `26.4.1` Compatibility (Cross-Version `26.1`–`26.4.1`)**:
+  - Updated build target to Paper `26.4.1.build.+` and replaced the breaking 7-arg `CommonListenerCookie` constructor (where parameter #5 changed from `String` to `ClientDebugInfo` in `26.4`) with `CommonListenerCookie.createInitial(profile, false)` so a single JAR runs across Paper `26.1`, `26.1.1`, `26.1.2`, `26.2`, `26.3`, `26.4`, and `26.4.1`.
+  - Added `PlayerChangedWorldEvent` handling so real players moving into another world receive spawn packets for active dummies there.
+  - Added `SkinUtil.withSkin(GameProfile, Property)` and `InputManager.cancelAll()`.
+
+### 🐛 Fixed
+- **AuthLib 13 `PropertyMap.EMPTY` Shared-Singleton Corruption & Rename Fix**:
+  - Dedicated a fresh mutable `PropertyMap` per dummy `GameProfile` instead of calling the 2-arg `new GameProfile(id, name)` constructor (which shares `PropertyMap.EMPTY` globally).
+  - Guarded `SkinUtil.applySkin()` against mutating `PropertyMap.EMPTY` globally.
+  - Fixed `DummyPlayer.updateGameProfileName()` failing with `UnsupportedOperationException` when copying properties onto an immutable `PropertyMap`, and cleaned stale scoreboard team entries from `ServerScoreboard` on rename.
+- **Race Conditions & Edge-Case Hardening**:
+  - Fixed async skin callbacks applying to a stale detached `GameProfile`, overwriting newer skin selections, or running on removed handles.
+  - Stopped `InputManager` from cancelling normal chat messages when an input prompt had already expired, guarded scheduler calls with `plugin.isEnabled()`, and cleared pending prompts on `/afkdummy despawnall`.
+  - Guarded `TimeSelectionMenu.handlePurchase()` against mid-menu `/afkdummy reload` currency/price changes.
+  - Added `JsonNull` and empty-texture guards in `SkinUtil`, non-finite coordinate (`NaN`/`Infinity`) checks in `DummyData.toLocation()`, `prerelease` + `isJsonPrimitive()` guards in `UpdateChecker`, safer world resolution in teleport verification, and `saveAsync()` after restoring sessions so updated entity IDs persist.
+
+## [1.0.4] - 2026-12-05
+
+### ✨ Added
+- **Minecraft / Paper `26.1`–`26.3` Cross-Version Support**:
+  - Updated build target to Paper `26.3` and replaced version-specific NMS entity calls with cross-version Bukkit `CraftEntity` API calls so a single JAR runs across Paper `26.1`, `26.1.1`, `26.1.2`, `26.2`, and `26.3`.
+- **Update Checker, `/afkdummy bugreport`, & Third-Party Integration APIs**:
+  - Asynchronous GitHub Releases `UpdateChecker` with join notifications (`afkdummy.update` / `afkdummy.admin`) and `/afkdummy bugreport` command.
+  - Added `AfkDummyAPI` (`isDummy(Player)` / `isDummy(UUID)`) and `VoiceChatCompatibility` integration detection (Simple Voice Chat & Spark) with standard NPC metadata tagging (`NPC`, `afkdummy`, `afkdummy:fake_player`).
+
+### 🐛 Fixed & Polished
+- **Full Fake-Player Isolation (Fixes Issue #1)**:
+  - Registers dummies directly into `ServerLevel` and `ChunkMap` (`moonrise$setRealPlayer(true)`) instead of `PlayerList.placeNewPlayer()` / `PlayerList.remove()`.
+  - Prevents `PlayerJoinEvent` / `PlayerQuitEvent` firing, `PlayerList` name/UUID collisions (fixing CMI `/cmi home`, join/leave announcers, and Spark), and hides dummies from TAB via `listed = false` while keeping 3D skins and `[AFK] <name>` nametags intact.
+  - Cleans up dummy scoreboard teams across per-player scoreboards and NMS `ServerScoreboard` on despawn.
+- **Security, Validation & Reliability Hardening**:
+  - Enforced Minecraft username regex validation in `SkinUtil`, `/afkdummy skin`, and GUI skin prompts; bounded skin caches and replaced `sun.misc.Unsafe` reflection with standard `Field` reflection.
+  - Sanitized `/afkdummy name` and GUI rename inputs (stripped legacy color/control characters and enforced 32-char limit).
+  - Guarded `ConfigManager.calculateCost()` against integer overflow, rejected non-item payment materials (`AIR`, fluids, fire), and added stack-splitting + overflow-drop refund handling via `ItemCostUtil.refundItems()`.
+  - Fixed async-thread `playSound`/`getLocation()` in `InputManager`, cancelled active chat prompts when dummies despawn/expire, and added null/corrupt-JSON guards in `DummyData`, `StorageManager`, and `DummyManager`.
+
 ## [1.0.3] - 2026-08-20
 
 > **Note**: Version 1.0.2 contained several initial runtime bugs and was skipped for general distribution / Modrinth release. Its development archive remains available on GitHub. Version 1.0.3 is the definitive production-ready release.

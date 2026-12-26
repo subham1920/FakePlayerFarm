@@ -209,5 +209,27 @@ class PlayerListenerTest {
             listener.onWorldUnload(event);
             verify(dummyManager).handleWorldUnload("custom_world");
         }
+
+        @Test
+        @DisplayName("onPlayerChangedWorld schedules dummy spawn packet resend for real player")
+        void testPlayerChangedWorld() {
+            when(plugin.isEnabled()).thenReturn(true);
+            org.bukkit.scheduler.BukkitScheduler scheduler = mock(org.bukkit.scheduler.BukkitScheduler.class);
+            doAnswer(inv -> {
+                Runnable task = inv.getArgument(1);
+                task.run();
+                return null;
+            }).when(scheduler).runTaskLater(eq(plugin), any(Runnable.class), anyLong());
+            when(realPlayer.isOnline()).thenReturn(true);
+
+            try (org.mockito.MockedStatic<org.bukkit.Bukkit> mockedBukkit = mockStatic(org.bukkit.Bukkit.class)) {
+                mockedBukkit.when(org.bukkit.Bukkit::getScheduler).thenReturn(scheduler);
+
+                org.bukkit.event.player.PlayerChangedWorldEvent event =
+                        new org.bukkit.event.player.PlayerChangedWorldEvent(realPlayer, mock(World.class));
+                listener.onPlayerChangedWorld(event);
+                verify(dummyManager).handlePlayerJoin(realPlayer);
+            }
+        }
     }
 }

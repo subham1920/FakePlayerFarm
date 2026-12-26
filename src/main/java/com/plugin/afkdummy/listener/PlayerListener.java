@@ -17,6 +17,7 @@ import org.bukkit.event.block.BlockExplodeEvent;
 import org.bukkit.event.block.BlockPistonExtendEvent;
 import org.bukkit.event.block.BlockPistonRetractEvent;
 import org.bukkit.event.entity.*;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerPortalEvent;
@@ -217,12 +218,14 @@ public class PlayerListener implements Listener {
     }
 
     private void resetDummyVelocityNear(Location location) {
-        if (location == null || location.getWorld() == null) return;
+        if (location == null || location.getWorld() == null || !plugin.isEnabled()) return;
 
         for (Entity entity : location.getWorld().getNearbyEntities(location, 10, 10, 10)) {
             if (isDummy(entity)) {
                 org.bukkit.Bukkit.getScheduler().runTask(plugin, () -> {
-                    entity.setVelocity(new Vector(0, 0, 0));
+                    if (entity.isValid()) {
+                        entity.setVelocity(new Vector(0, 0, 0));
+                    }
                 });
             }
         }
@@ -269,29 +272,8 @@ public class PlayerListener implements Listener {
     }
 
     // ========================================================================
-    // Player Join / Spawn / World Unload
+    // Player Join / World Unload
     // ========================================================================
-
-    /**
-     * Guarantees the initial spawn location of a dummy during placeNewPlayer()
-     * directly matches its designated spawn location, preventing fallback to world spawn.
-     */
-    @EventHandler(priority = EventPriority.LOWEST)
-    public void onPlayerSpawnLocation(org.spigotmc.event.player.PlayerSpawnLocationEvent event) {
-        Player player = event.getPlayer();
-        boolean isDummy = isDummy(player);
-        if (isDummy) {
-            Optional<DummySession> session = dummyManager.getSessionByPlayer(player);
-            if (session.isPresent()) {
-                Location loc = session.get().getLocation();
-                if (loc != null && loc.getWorld() != null) {
-                    event.setSpawnLocation(loc);
-                    DebugLogger.log(String.format("PLAYER_SPAWN_LOCATION_EVENT actor=dummy uuid=%s entityId=%d targetLoc=%s",
-                            player.getUniqueId(), player.getEntityId(), loc));
-                }
-            }
-        }
-    }
 
     /**
      * Sends dummy spawn packets to newly joined real players and logs join lifecycle.
@@ -306,16 +288,31 @@ public class PlayerListener implements Listener {
                 isDummy ? "VIRTUAL_SPOOFED" : "REAL_CLIENT",
                 isDummy ? "VIRTUAL_PIPELINE" : "NETTY_CHANNEL"));
 
-        org.bukkit.Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            if (player.isOnline()) {
-                if (!isDummy) {
+        if (!isDummy && plugin.isEnabled()) {
+            org.bukkit.Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                if (player.isOnline()) {
                     dummyManager.handlePlayerJoin(player);
                     if (plugin.getUpdateChecker() != null) {
                         plugin.getUpdateChecker().notifyPlayerIfUpdateAvailable(player);
                     }
                 }
+            }, 10L);
+        }
+    }
+
+    /**
+     * Re-sends dummy spawn packets when a real player changes worlds so dummies in the destination world render.
+     */
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onPlayerChangedWorld(PlayerChangedWorldEvent event) {
+        Player player = event.getPlayer();
+        if (isDummy(player) || !plugin.isEnabled()) return;
+
+        org.bukkit.Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (player.isOnline()) {
+                dummyManager.handlePlayerJoin(player);
             }
-        }, 10L);
+        }, 5L);
     }
 
     /**

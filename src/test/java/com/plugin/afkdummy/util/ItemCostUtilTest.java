@@ -224,5 +224,36 @@ class ItemCostUtilTest {
             assertTrue(result);
             assertEquals(5, contents[0].getAmount());
         }
+
+        @Test
+        @DisplayName("removeItems rejects negative amounts and null inputs")
+        void testRemoveInvalidInputs() {
+            assertFalse(ItemCostUtil.removeItems(player, Material.DIAMOND, -5));
+            assertFalse(ItemCostUtil.removeItems(null, Material.DIAMOND, 1));
+            assertFalse(ItemCostUtil.removeItems(player, null, 1));
+            assertFalse(ItemCostUtil.hasEnoughItems(player, Material.DIAMOND, -1));
+            assertEquals(0, ItemCostUtil.countItems(null, Material.DIAMOND));
+            assertEquals(0, ItemCostUtil.countItems(player, null));
+        }
+
+        @Test
+        @DisplayName("refundItems splits large amounts into max-stack batches and drops leftovers")
+        void testRefundItemsSplitsAndDropsLeftovers() {
+            org.bukkit.World world = mock(org.bukkit.World.class);
+            org.bukkit.Location loc = new org.bukkit.Location(world, 0, 64, 0);
+            when(player.getWorld()).thenReturn(world);
+            when(player.getLocation()).thenReturn(loc);
+
+            ItemStack leftover = mockItem(Material.DIAMOND, 10);
+            when(inventory.addItem(any(ItemStack.class)))
+                    .thenReturn(new java.util.HashMap<>())
+                    .thenReturn(new java.util.HashMap<>(java.util.Map.of(0, leftover)));
+
+            ItemCostUtil.refundItems(player, Material.DIAMOND, 120, ItemCostUtilTest.this::mockItem);
+
+            verify(inventory, times(2)).addItem(any(ItemStack.class));
+            verify(world, times(1)).dropItemNaturally(loc, leftover);
+            verify(player).updateInventory();
+        }
     }
 }

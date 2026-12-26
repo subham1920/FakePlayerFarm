@@ -77,10 +77,33 @@ class CommandTest {
     @DisplayName("Tab complete suggests bugreport for general players")
     void testTabCompleteBugreport() {
         Player player = mock(Player.class);
+        when(player.hasPermission("afkdummy.use")).thenReturn(true);
         when(player.hasPermission("afkdummy.admin")).thenReturn(false);
 
         List<String> suggestions = plugin.onTabComplete(player, command, "afkdummy", new String[]{"bug"});
         assertNotNull(suggestions);
         assertTrue(suggestions.contains("bugreport"));
+    }
+
+    @Test
+    @DisplayName("sanitizeCustomNameInput strips formatting codes, control chars, and limits length")
+    void testSanitizeCustomNameInput() {
+        assertEquals("", AFKDummyPlugin.sanitizeCustomNameInput(null));
+        assertEquals("FarmGuard", AFKDummyPlugin.sanitizeCustomNameInput("  §a§lFarmGuard\n  "));
+        assertEquals("Admin", AFKDummyPlugin.sanitizeCustomNameInput("§4§kAdmin"));
+        String longInput = "A".repeat(50);
+        assertEquals(32, AFKDummyPlugin.sanitizeCustomNameInput(longInput).length());
+    }
+
+    @Test
+    @DisplayName("Player executing /afkdummy skin with invalid username is rejected")
+    void testInvalidSkinUsernameRejected() {
+        Player player = mock(Player.class);
+        when(player.hasPermission("afkdummy.use")).thenReturn(true);
+
+        boolean result = plugin.onCommand(player, command, "afkdummy", new String[]{"skin", "../bad"});
+        assertTrue(result);
+        verify(dummyManager, never()).setDummySkinForOwner(any(), any());
+        verify(player).sendMessage(contains("Invalid Minecraft username"));
     }
 }

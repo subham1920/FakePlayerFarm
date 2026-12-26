@@ -88,9 +88,16 @@ public class DummyData {
         this.sessionId = sessionId;
     }
 
-    /** @return the owner's UUID parsed from the stored string */
+    /** @return the owner's UUID parsed from the stored string, or null if missing/invalid */
     public UUID getOwnerUUID() {
-        return UUID.fromString(ownerUniqueId);
+        if (ownerUniqueId == null || ownerUniqueId.isEmpty()) {
+            return null;
+        }
+        try {
+            return UUID.fromString(ownerUniqueId);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     /** @return the raw owner UUID string */
@@ -194,6 +201,13 @@ public class DummyData {
      * @return a Location object, or null if the world is unavailable
      */
     public Location toLocation() {
+        if (worldName == null || worldName.isEmpty()) {
+            return null;
+        }
+        if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)
+                || !Float.isFinite(yaw) || !Float.isFinite(pitch)) {
+            return null;
+        }
         World world = Bukkit.getWorld(worldName);
         if (world == null) {
             return null;

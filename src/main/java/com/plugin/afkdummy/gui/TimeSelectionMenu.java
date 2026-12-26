@@ -9,7 +9,6 @@ import com.plugin.afkdummy.util.ItemCostUtil;
 import com.plugin.afkdummy.util.TimeUtil;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
-import org.bukkit.inventory.ItemStack;
 
 /**
  * Time selection menu for choosing the duration of an AFK dummy rental.
@@ -105,18 +104,27 @@ public class TimeSelectionMenu extends MenuFramework {
                 canAfford ? "§e§l▶ Click to purchase" : "§7§o Click to attempt purchase"
         ), event -> {
             Player player = (Player) event.getWhoClicked();
-            handlePurchase(player, hours, cost);
+            handlePurchase(player, hours, paymentMat, cost);
         });
     }
 
     /**
      * Handles the purchase flow when a player selects a time tier.
      */
-    private void handlePurchase(Player player, int hours, int cost) {
+    private void handlePurchase(Player player, int hours, Material expectedMaterial, int expectedCost) {
         player.closeInventory();
 
         DummyManager dummyManager = plugin.getDummyManager();
         ConfigManager config = plugin.getConfigManager();
+
+        // Guard against /afkdummy reload changing prices or currency while menu was open
+        Material paymentItem = config.getPaymentItem();
+        int cost = config.calculateCost(hours);
+        if (paymentItem != expectedMaterial || cost != expectedCost) {
+            player.sendMessage("§e§l! §ePricing changed while this menu was open. Please review and try again.");
+            new TimeSelectionMenu(plugin, player).open(player);
+            return;
+        }
 
         // Re-verify: per-player limit
         int currentCount = dummyManager.getActiveCountByOwner(player.getUniqueId());
@@ -137,8 +145,13 @@ public class TimeSelectionMenu extends MenuFramework {
             return;
         }
 
+        // Validate world before taking payment
+        if (player.getLocation().getWorld() == null) {
+            player.sendMessage("§c§l✕ §cInvalid location: World is not loaded.");
+            return;
+        }
+
         // Atomic inventory check and deduction
-        Material paymentItem = config.getPaymentItem();
         int playerHasBefore = ItemCostUtil.countItems(player, paymentItem);
         if (!ItemCostUtil.removeItems(player, paymentItem, cost)) {
             DebugLogger.log(String.format("PURCHASE actor=%s config currency=%s required=%d player_has=%d decision=DENY reason=INSUFFICIENT_FUNDS",
@@ -170,9 +183,8 @@ public class TimeSelectionMenu extends MenuFramework {
                     "✓ AFK Dummy active for " + hours + "h (" + newCount + "/" + maxAllowed + ")")
                     .color(net.kyori.adventure.text.format.NamedTextColor.GREEN));
         } else {
-            // Spawn failed — refund the items
-            player.getInventory().addItem(new ItemStack(paymentItem, cost));
-            player.updateInventory();
+            // Spawn failed — safely refund the items in proper stack sizes
+            ItemCostUtil.refundItems(player, paymentItem, cost);
             player.sendMessage("§c§l✕ §cFailed to spawn dummy. Your items have been refunded.");
             DebugLogger.log(String.format("PURCHASE_REFUND actor=%s currency=%s amount=%d reason=SPAWN_FAILED",
                     player.getName(), paymentItem.name(), cost));

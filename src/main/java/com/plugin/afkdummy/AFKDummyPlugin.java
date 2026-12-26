@@ -127,6 +127,7 @@ public class AFKDummyPlugin extends JavaPlugin {
         if (inputManager != null) {
             inputManager.shutdown();
         }
+        com.plugin.afkdummy.api.AfkDummyAPI.init(null);
 
         // ====================================================================
         // 1. Stop Cleanup Task
@@ -156,6 +157,21 @@ public class AFKDummyPlugin extends JavaPlugin {
         getLogger().info("AFKDummy disabled. All dummies despawned safely.");
     }
 
+    /**
+     * Sanitizes a user-provided custom dummy name: strips legacy color/formatting codes
+     * and control characters, trims whitespace, and enforces a 32-character maximum.
+     */
+    public static String sanitizeCustomNameInput(String raw) {
+        if (raw == null) return "";
+        String cleaned = raw.replaceAll("(?i)§[0-9a-fk-orx]", "")
+                .replaceAll("[\\p{Cntrl}]", "")
+                .trim();
+        if (cleaned.length() > 32) {
+            cleaned = cleaned.substring(0, 32).trim();
+        }
+        return cleaned;
+    }
+
     private static String formatLoc(Location l) {
         if (l == null || l.getWorld() == null) return "null";
         return String.format("%s(%.1f, %.1f, %.1f)", l.getWorld().getName(), l.getX(), l.getY(), l.getZ());
@@ -176,6 +192,9 @@ public class AFKDummyPlugin extends JavaPlugin {
             sender.sendMessage("§7 afkdummy reload §f— Reload config and reschedule tasks");
             sender.sendMessage("§7 afkdummy list §f— List active sessions");
             sender.sendMessage("§7 afkdummy despawnall §f— Remove all dummies");
+            sender.sendMessage("§7 afkdummy debug §f— Run diagnostic checks");
+            sender.sendMessage("§7 afkdummy bugreport §f— Show bug report contact");
+            sender.sendMessage("§7 afkdummy help §f— Show command help");
             return true;
         }
 
@@ -207,7 +226,11 @@ public class AFKDummyPlugin extends JavaPlugin {
                     player.sendMessage("§c§l✕ §cUsage: /afkdummy skin <playerName>");
                     return true;
                 }
-                String skinPlayer = args[1];
+                String skinPlayer = args[1].trim();
+                if (!SkinUtil.isValidMinecraftUsername(skinPlayer)) {
+                    player.sendMessage("§c§l✕ §cInvalid Minecraft username: §f" + skinPlayer);
+                    return true;
+                }
                 if (dummyManager.setDummySkinForOwner(player, skinPlayer)) {
                     player.sendMessage("§a§l✓ §aFetching and applying skin from §f" + skinPlayer + "§a...");
                 } else {
@@ -221,7 +244,12 @@ public class AFKDummyPlugin extends JavaPlugin {
                     player.sendMessage("§c§l✕ §cUsage: /afkdummy name <customName>");
                     return true;
                 }
-                String newName = String.join(" ", java.util.Arrays.copyOfRange(args, 1, args.length));
+                String rawJoined = String.join(" ", java.util.Arrays.copyOfRange(args, 1, args.length));
+                String newName = sanitizeCustomNameInput(rawJoined);
+                if (newName.isEmpty()) {
+                    player.sendMessage("§c§l✕ §cPlease provide a valid dummy name.");
+                    return true;
+                }
                 if (dummyManager.setDummyNameForOwner(player, newName)) {
                     String formatted = com.plugin.afkdummy.entity.DummyPlayer.formatDisplayName(newName);
                     player.sendMessage("§a§l✓ §aUpdated dummy display name to: §f" + formatted);
@@ -261,16 +289,23 @@ public class AFKDummyPlugin extends JavaPlugin {
         }
         if (args.length == 1) {
             List<String> completions = new ArrayList<>();
-            completions.add("tp");
-            completions.add("move");
-            completions.add("skin");
-            completions.add("name");
-            completions.add("bugreport");
+            if (!(sender instanceof Player) || sender.hasPermission("afkdummy.use")) {
+                completions.addAll(List.of("tp", "move", "relocate", "here", "skin", "name", "bugreport"));
+            }
             if (sender.hasPermission("afkdummy.admin")) {
                 completions.addAll(List.of("reload", "list", "despawnall", "debug", "help"));
             }
             return completions.stream()
                     .filter(c -> c.toLowerCase().startsWith(args[0].toLowerCase()))
+                    .toList();
+        }
+        if (args.length == 2 && args[0].equalsIgnoreCase("skin")
+                && (!(sender instanceof Player) || sender.hasPermission("afkdummy.use"))) {
+            String prefix = args[1].toLowerCase();
+            return getServer().getOnlinePlayers().stream()
+                    .filter(p -> dummyManager == null || !dummyManager.isDummyPlayer(p))
+                    .map(Player::getName)
+                    .filter(name -> name.toLowerCase().startsWith(prefix))
                     .toList();
         }
         return Collections.emptyList();
@@ -313,6 +348,9 @@ public class AFKDummyPlugin extends JavaPlugin {
             }
             case "despawnall" -> {
                 int count = dummyManager.getActiveCount();
+                if (inputManager != null) {
+                    inputManager.cancelAll();
+                }
                 dummyManager.despawnAll();
                 storageManager.clear();
                 sender.sendMessage("§a§l✓ §aDespawned " + count + " dummy(s).");
@@ -324,7 +362,7 @@ public class AFKDummyPlugin extends JavaPlugin {
                     return true;
                 }
                 sender.sendMessage("§6§l=== AFKDummy Debug Diagnostics ===");
-                sender.sendMessage("§7• Branch: §fdebug §7| Base: §fa85243c");
+                sender.sendMessage("§7• Version: §f" + getDescription().getVersion() + " §7| Server: §f" + getServer().getVersion());
                 sender.sendMessage("§7• Active Dummies: §f" + dummyManager.getActiveCount() + "§7/§f" + configManager.getMaxServerWideDummies());
                 sender.sendMessage("§7• Stored Dummies: §f" + storageManager.getAllEntries().size());
 

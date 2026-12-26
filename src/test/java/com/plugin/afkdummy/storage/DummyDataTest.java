@@ -177,5 +177,24 @@ class DummyDataTest {
             assertEquals("Technoblade", loaded.getSkinName());
             assertEquals(sessionId, loaded.getSessionId());
         }
+
+        @Test
+        @DisplayName("getOwnerUUID and toLocation handle null or malformed data safely")
+        void testNullOrMalformedOwnerAndWorld() {
+            DummyData empty = new DummyData();
+            assertNull(empty.getOwnerUUID());
+            assertNull(empty.toLocation());
+
+            empty.setOwnerUniqueId("not-a-valid-uuid");
+            assertNull(empty.getOwnerUUID());
+
+            DummyData nanCoords = new DummyData(UUID.randomUUID(), UUID.randomUUID(), "Steve", 1,
+                    "world", Double.NaN, 64.0, 0.0, 0f, 0f, 1000L);
+            assertNull(nanCoords.toLocation());
+
+            DummyData infCoords = new DummyData(UUID.randomUUID(), UUID.randomUUID(), "Steve", 1,
+                    "world", 0.0, Double.POSITIVE_INFINITY, 0.0, 0f, 0f, 1000L);
+            assertNull(infCoords.toLocation());
+        }
     }
 }

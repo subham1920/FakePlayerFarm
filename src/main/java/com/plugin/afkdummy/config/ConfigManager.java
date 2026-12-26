@@ -207,20 +207,40 @@ public class ConfigManager {
         }
         try {
             Material match = Material.matchMaterial(cleaned);
-            if (match != null) {
+            if (isValidPaymentMaterial(match)) {
                 return match;
             }
         } catch (Throwable ignored) {}
 
         try {
             Material match = Material.valueOf(cleaned);
-            if (match != null) {
+            if (isValidPaymentMaterial(match)) {
                 return match;
             }
         } catch (Throwable ignored) {}
 
         logger.warning("Invalid payment item Material: '" + itemName + "'. Falling back to " + fallback.name());
         return fallback;
+    }
+
+    private static boolean isValidPaymentMaterial(Material match) {
+        if (match == null
+                || match == Material.AIR
+                || match == Material.CAVE_AIR
+                || match == Material.VOID_AIR
+                || match == Material.WATER
+                || match == Material.LAVA
+                || match == Material.FIRE
+                || match == Material.SOUL_FIRE) {
+            return false;
+        }
+        try {
+            return match.isItem();
+        } catch (Throwable ignored) {
+            // In headless unit tests without a bootstrapped Paper registry, Registry.<clinit> fails;
+            // non-air/fluid/fire enum entries are still valid test materials.
+            return true;
+        }
     }
 
     private boolean getBooleanFromObj(JsonObject obj, boolean def, String... keys) {
@@ -284,7 +304,11 @@ public class ConfigManager {
      * @return total item cost
      */
     public int calculateCost(int hours) {
-        return costPerHour * hours;
+        if (hours <= 0) {
+            return 0;
+        }
+        long total = (long) costPerHour * (long) hours;
+        return (int) Math.min(Integer.MAX_VALUE, total);
     }
 
     /** @return cost in items per hour of rental */

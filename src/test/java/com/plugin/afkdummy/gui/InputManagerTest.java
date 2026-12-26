@@ -33,6 +33,7 @@ class InputManagerTest {
     @BeforeEach
     void setUp() {
         mockPlugin = mock(AFKDummyPlugin.class);
+        when(mockPlugin.isEnabled()).thenReturn(true);
         inputManager = new InputManager(mockPlugin);
         mockPlayer = mock(Player.class);
         playerUUID = UUID.randomUUID();
@@ -200,6 +201,46 @@ class InputManagerTest {
             assertNull(received.get());
             assertFalse(inputManager.hasPendingInput(playerUUID));
             verify(mockPlayer).sendMessage(contains("cancelled"));
+        }
+
+        @Test
+        @DisplayName("Expired prompt does not cancel player's normal chat message")
+        void testExpiredPromptDoesNotCancelChat() throws Exception {
+            AtomicReference<String> received = new AtomicReference<>();
+            inputManager.requestInput(
+                    mockPlayer,
+                    InputManager.InputType.RENAME,
+                    sessionId,
+                    "Enter name:",
+                    received::set
+            );
+
+            // Force pending input to be expired via reflection
+            java.lang.reflect.Field field = InputManager.class.getDeclaredField("pendingInputs");
+            field.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            java.util.Map<UUID, InputManager.PendingInput> map =
+                    (java.util.Map<UUID, InputManager.PendingInput>) field.get(inputManager);
+            map.put(playerUUID, new InputManager.PendingInput(
+                    InputManager.InputType.RENAME, playerUUID, sessionId, System.currentTimeMillis() - 1000L, received::set));
+
+            AsyncPlayerChatEvent legacyChat = new AsyncPlayerChatEvent(
+                    false, mockPlayer, "hello everyone", new HashSet<>());
+            inputManager.onLegacyChat(legacyChat);
+
+            assertFalse(legacyChat.isCancelled());
+            assertNull(received.get());
+            assertFalse(inputManager.hasPendingInput(playerUUID));
+            verify(mockPlayer).sendMessage(contains("timed out"));
+        }
+
+        @Test
+        @DisplayName("cancelAll clears all pending prompts")
+        void testCancelAll() {
+            inputManager.requestInput(mockPlayer, InputManager.InputType.RENAME, sessionId, "Enter name:", t -> {});
+            assertTrue(inputManager.hasPendingInput(playerUUID));
+            inputManager.cancelAll();
+            assertFalse(inputManager.hasPendingInput(playerUUID));
         }
     }
 }

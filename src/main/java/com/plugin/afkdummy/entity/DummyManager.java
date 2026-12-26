@@ -53,14 +53,13 @@ public class DummyManager {
      * Starts the periodic cleanup task that checks for expired sessions.
      */
     public void startCleanupTask() {
+        stopCleanupTask();
         long intervalTicks = config.getCleanupIntervalSeconds() * 20L;
         cleanupTask = Bukkit.getScheduler().runTaskTimer(plugin, this::cleanupExpired, intervalTicks, intervalTicks);
         plugin.getLogger().info("Cleanup task started (interval: " + config.getCleanupIntervalSeconds() + "s)");
 
         // Run diagnostics debug task every 10 seconds (200 ticks)
-        if (debugTask == null) {
-            debugTask = Bukkit.getScheduler().runTaskTimer(plugin, this::runDiagnostics, 200L, 200L);
-        }
+        debugTask = Bukkit.getScheduler().runTaskTimer(plugin, this::runDiagnostics, 200L, 200L);
     }
 
     /**
@@ -183,11 +182,17 @@ public class DummyManager {
      * @return true if a dummy was found and despawned
      */
     public boolean despawnDummy(UUID sessionId) {
+        if (sessionId == null) {
+            return false;
+        }
         DummySession session = activeSessions.remove(sessionId);
         if (session == null) {
             return false;
         }
 
+        if (plugin.getInputManager() != null) {
+            plugin.getInputManager().cancelForSession(sessionId);
+        }
         session.despawn();
         storage.removeEntry(sessionId);
 
@@ -203,11 +208,42 @@ public class DummyManager {
      * @return count of despawned dummies
      */
     public int despawnAllForOwner(UUID ownerUUID) {
-        List<DummySession> userSessions = getSessionsByOwner(ownerUUID);
-        for (DummySession session : userSessions) {
-            despawnDummy(session.getSessionId());
+        if (ownerUUID == null) {
+            return 0;
         }
-        return userSessions.size();
+        List<DummySession> userSessions = getSessionsByOwner(ownerUUID);
+        int removed = 0;
+        for (DummySession session : userSessions) {
+            if (despawnDummy(session.getSessionId())) {
+                removed++;
+            }
+        }
+        return removed;
+    }
+
+    /**
+     * Finds the nearest session in the list relative to a reference location (falls back to first session).
+     */
+    public DummySession findNearestSession(List<DummySession> sessions, Location reference) {
+        if (sessions == null || sessions.isEmpty()) {
+            return null;
+        }
+        DummySession nearest = null;
+        double minDistanceSq = Double.MAX_VALUE;
+        for (DummySession session : sessions) {
+            Location loc = session.getLocation();
+            if (reference != null && reference.getWorld() != null
+                    && loc != null && loc.getWorld() != null && loc.getWorld().equals(reference.getWorld())) {
+                double distSq = loc.distanceSquared(reference);
+                if (distSq < minDistanceSq) {
+                    minDistanceSq = distSq;
+                    nearest = session;
+                }
+            } else if (nearest == null) {
+                nearest = session;
+            }
+        }
+        return nearest;
     }
 
     /**
@@ -217,32 +253,11 @@ public class DummyManager {
      * @return true if a dummy was despawned
      */
     public boolean despawnNearest(Player player) {
-        List<DummySession> userSessions = getSessionsByOwner(player.getUniqueId());
-        if (userSessions.isEmpty()) {
+        if (player == null) {
             return false;
         }
-
-        Location playerLoc = player.getLocation();
-        DummySession nearest = null;
-        double minDistanceSq = Double.MAX_VALUE;
-
-        for (DummySession session : userSessions) {
-            Location loc = session.getLocation();
-            if (loc != null && loc.getWorld() != null && loc.getWorld().equals(playerLoc.getWorld())) {
-                double distSq = loc.distanceSquared(playerLoc);
-                if (distSq < minDistanceSq) {
-                    minDistanceSq = distSq;
-                    nearest = session;
-                }
-            } else if (nearest == null) {
-                nearest = session;
-            }
-        }
-
-        if (nearest != null) {
-            return despawnDummy(nearest.getSessionId());
-        }
-        return false;
+        DummySession nearest = findNearestSession(getSessionsByOwner(player.getUniqueId()), player.getLocation());
+        return nearest != null && despawnDummy(nearest.getSessionId());
     }
 
     /**
@@ -274,8 +289,8 @@ public class DummyManager {
                     sessionId,
                     session.getOwnerName(),
                     newLocation,
-                    () -> dp.getHandle() != null ? new Location(
-                            dp.getLocation().getWorld(),
+                    () -> dp.getHandle() != null && dp.getHandle().level() != null ? new Location(
+                            dp.getHandle().level().getWorld(),
                             dp.getHandle().getX(), dp.getHandle().getY(), dp.getHandle().getZ(),
                             dp.getHandle().getYRot(), dp.getHandle().getXRot()
                     ) : null,
@@ -301,32 +316,11 @@ public class DummyManager {
      * @return true if a dummy was relocated
      */
     public boolean teleportNearestForOwner(Player player) {
-        List<DummySession> userSessions = getSessionsByOwner(player.getUniqueId());
-        if (userSessions.isEmpty()) {
+        if (player == null) {
             return false;
         }
-
-        Location playerLoc = player.getLocation();
-        DummySession target = null;
-        double minDistanceSq = Double.MAX_VALUE;
-
-        for (DummySession session : userSessions) {
-            Location loc = session.getLocation();
-            if (loc != null && loc.getWorld() != null && loc.getWorld().equals(playerLoc.getWorld())) {
-                double distSq = loc.distanceSquared(playerLoc);
-                if (distSq < minDistanceSq) {
-                    minDistanceSq = distSq;
-                    target = session;
-                }
-            } else if (target == null) {
-                target = session;
-            }
-        }
-
-        if (target != null) {
-            return teleportDummy(target.getSessionId(), playerLoc);
-        }
-        return false;
+        DummySession target = findNearestSession(getSessionsByOwner(player.getUniqueId()), player.getLocation());
+        return target != null && teleportDummy(target.getSessionId(), player.getLocation());
     }
 
     /**
@@ -365,6 +359,13 @@ public class DummyManager {
 
         for (DummyData data : entries) {
             UUID sessionId = data.getSessionId();
+            UUID ownerUUID = data.getOwnerUUID();
+            if (ownerUUID == null) {
+                plugin.getLogger().warning("Corrupt dummy entry (missing owner UUID) for session " + sessionId + ". Purging.");
+                storage.removeEntry(sessionId, false);
+                failed++;
+                continue;
+            }
 
             // Check if the session has expired
             if (data.isExpired()) {
@@ -393,7 +394,7 @@ public class DummyManager {
             }
 
             // Check per-player limit
-            if (getActiveCountByOwner(data.getOwnerUUID()) >= config.getMaxDummiesPerPlayer()) {
+            if (getActiveCountByOwner(ownerUUID) >= config.getMaxDummiesPerPlayer()) {
                 plugin.getLogger().warning("Per-player limit exceeded for " + data.getOwnerName()
                         + ". Cannot restore dummy.");
                 failed++;
@@ -403,11 +404,11 @@ public class DummyManager {
             try {
                 // Create and pre-register dummy with preserved session ID and custom name/skin
                 DummyPlayer dummyPlayer = new DummyPlayer(
-                        data.getOwnerUUID(), data.getOwnerName(), location, sessionId,
+                        ownerUUID, data.getOwnerName(), location, sessionId,
                         data.getCustomName(), data.getSkinName(), plugin);
 
                 DummySession session = new DummySession(
-                        sessionId, dummyPlayer, data.getOwnerUUID(), data.getOwnerName(),
+                        sessionId, dummyPlayer, ownerUUID, data.getOwnerName(),
                         data.getExpirationTimestamp());
 
                 activeSessions.put(sessionId, session);
@@ -432,7 +433,7 @@ public class DummyManager {
             }
         }
 
-        if (expired > 0 || failed > 0) {
+        if (restored > 0 || expired > 0 || failed > 0) {
             storage.saveAsync();
         }
 
@@ -457,32 +458,11 @@ public class DummyManager {
      * Changes the skin of the player's active dummy (or nearest).
      */
     public boolean setDummySkinForOwner(Player player, String skinPlayerName) {
-        List<DummySession> userSessions = getSessionsByOwner(player.getUniqueId());
-        if (userSessions.isEmpty()) {
+        if (player == null) {
             return false;
         }
-
-        Location playerLoc = player.getLocation();
-        DummySession target = null;
-        double minDistanceSq = Double.MAX_VALUE;
-
-        for (DummySession session : userSessions) {
-            Location loc = session.getLocation();
-            if (loc != null && loc.getWorld() != null && loc.getWorld().equals(playerLoc.getWorld())) {
-                double distSq = loc.distanceSquared(playerLoc);
-                if (distSq < minDistanceSq) {
-                    minDistanceSq = distSq;
-                    target = session;
-                }
-            } else if (target == null) {
-                target = session;
-            }
-        }
-
-        if (target != null) {
-            return setDummySkin(target.getSessionId(), skinPlayerName);
-        }
-        return false;
+        DummySession target = findNearestSession(getSessionsByOwner(player.getUniqueId()), player.getLocation());
+        return target != null && setDummySkin(target.getSessionId(), skinPlayerName);
     }
 
     /**
@@ -502,32 +482,11 @@ public class DummyManager {
      * Changes the visual name of the player's active dummy (or nearest).
      */
     public boolean setDummyNameForOwner(Player player, String customName) {
-        List<DummySession> userSessions = getSessionsByOwner(player.getUniqueId());
-        if (userSessions.isEmpty()) {
+        if (player == null) {
             return false;
         }
-
-        Location playerLoc = player.getLocation();
-        DummySession target = null;
-        double minDistanceSq = Double.MAX_VALUE;
-
-        for (DummySession session : userSessions) {
-            Location loc = session.getLocation();
-            if (loc != null && loc.getWorld() != null && loc.getWorld().equals(playerLoc.getWorld())) {
-                double distSq = loc.distanceSquared(playerLoc);
-                if (distSq < minDistanceSq) {
-                    minDistanceSq = distSq;
-                    target = session;
-                }
-            } else if (target == null) {
-                target = session;
-            }
-        }
-
-        if (target != null) {
-            return setDummyName(target.getSessionId(), customName);
-        }
-        return false;
+        DummySession target = findNearestSession(getSessionsByOwner(player.getUniqueId()), player.getLocation());
+        return target != null && setDummyName(target.getSessionId(), customName);
     }
 
     /**
@@ -540,6 +499,9 @@ public class DummyManager {
             DummySession session = entry.getValue();
 
             if (session.isExpired()) {
+                if (plugin.getInputManager() != null) {
+                    plugin.getInputManager().cancelForSession(entry.getKey());
+                }
                 session.despawn();
                 iterator.remove();
                 storage.removeEntry(entry.getKey());
@@ -580,6 +542,9 @@ public class DummyManager {
                     && loc.getWorld().getName().equals(worldName)) {
                 plugin.getLogger().warning("World '" + worldName
                         + "' unloading — despawning dummy for " + session.getOwnerName());
+                if (plugin.getInputManager() != null) {
+                    plugin.getInputManager().cancelForSession(entry.getKey());
+                }
                 session.despawn();
                 iterator.remove();
                 storage.removeEntry(entry.getKey());
@@ -683,7 +648,7 @@ public class DummyManager {
      */
     public boolean isDummyEntity(int entityId) {
         return activeSessions.values().stream()
-                .anyMatch(s -> s.getDummyPlayer().getEntityId() == entityId);
+                .anyMatch(s -> s.getDummyPlayer() != null && s.getDummyPlayer().getEntityId() == entityId);
     }
 
     /**
@@ -694,7 +659,7 @@ public class DummyManager {
      */
     public Optional<DummySession> getSessionByEntityId(int entityId) {
         return activeSessions.values().stream()
-                .filter(s -> s.getDummyPlayer().getEntityId() == entityId)
+                .filter(s -> s.getDummyPlayer() != null && s.getDummyPlayer().getEntityId() == entityId)
                 .findFirst();
     }
 
@@ -705,8 +670,11 @@ public class DummyManager {
      * @return true if this player is a managed dummy
      */
     public boolean isDummyPlayer(Player player) {
+        if (player == null) return false;
         return activeSessions.values().stream()
-                .anyMatch(s -> s.getDummyPlayer().getBukkitPlayer().equals(player));
+                .anyMatch(s -> s.getDummyPlayer() != null
+                        && s.getDummyPlayer().getBukkitPlayer() != null
+                        && s.getDummyPlayer().getBukkitPlayer().equals(player));
     }
 
     /**
@@ -716,8 +684,11 @@ public class DummyManager {
      * @return an Optional containing the session if found
      */
     public Optional<DummySession> getSessionByPlayer(Player player) {
+        if (player == null) return Optional.empty();
         return activeSessions.values().stream()
-                .filter(s -> s.getDummyPlayer().getBukkitPlayer().equals(player))
+                .filter(s -> s.getDummyPlayer() != null
+                        && s.getDummyPlayer().getBukkitPlayer() != null
+                        && s.getDummyPlayer().getBukkitPlayer().equals(player))
                 .findFirst();
     }
 
@@ -775,7 +746,7 @@ public class DummyManager {
     }
 
     /**
-     * Searches server entity registries and player list to detect any duplicate dummy entities.
+     * Searches world player registries and server PlayerList to detect duplicate or leaked dummy entities.
      */
     public List<String> checkForDuplicates() {
         List<String> reports = new ArrayList<>();
@@ -784,9 +755,11 @@ public class DummyManager {
             Map<UUID, Integer> uuidCounts = new HashMap<>();
             Map<Integer, Integer> idCounts = new HashMap<>();
 
-            for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
-                uuidCounts.put(sp.getUUID(), uuidCounts.getOrDefault(sp.getUUID(), 0) + 1);
-                idCounts.put(sp.getId(), idCounts.getOrDefault(sp.getId(), 0) + 1);
+            for (net.minecraft.server.level.ServerLevel level : server.getAllLevels()) {
+                for (ServerPlayer sp : level.players()) {
+                    uuidCounts.put(sp.getUUID(), uuidCounts.getOrDefault(sp.getUUID(), 0) + 1);
+                    idCounts.put(sp.getId(), idCounts.getOrDefault(sp.getId(), 0) + 1);
+                }
             }
 
             for (Map.Entry<UUID, DummySession> entry : activeSessions.entrySet()) {
@@ -803,6 +776,10 @@ public class DummyManager {
                 if (countByUUID > 1 || countById > 1) {
                     reports.add(String.format("DUPLICATE ENTITY DETECTED: session=%s owner=%s UUID_copies=%d ID_copies=%d loc=%s",
                             sessionId, session.getOwnerName(), countByUUID, countById, dp.getLocation()));
+                }
+                if (server.getPlayerList().getPlayers().contains(dp.getHandle())) {
+                    reports.add(String.format("PLAYERLIST LEAK DETECTED: session=%s owner=%s is in PlayerList.players",
+                            sessionId, session.getOwnerName()));
                 }
             }
         } catch (Throwable t) {

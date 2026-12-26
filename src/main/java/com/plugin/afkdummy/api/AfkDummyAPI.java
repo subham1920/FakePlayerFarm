@@ -52,7 +52,9 @@ public final class AfkDummyAPI {
         if (plugin != null && plugin.getDummyManager() != null) {
             return plugin.getDummyManager().getSession(uuid).isPresent()
                     || plugin.getDummyManager().getAllSessions().values().stream()
-                    .anyMatch(s -> s.getDummyPlayer() != null && s.getDummyPlayer().getHandle().getUUID().equals(uuid));
+                    .anyMatch(s -> s.getDummyPlayer() != null
+                            && s.getDummyPlayer().getHandle() != null
+                            && uuid.equals(s.getDummyPlayer().getHandle().getUUID()));
         }
         return false;
     }

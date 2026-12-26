@@ -110,14 +110,16 @@ public class DummySession {
      * @return the Location of the dummy player
      */
     public Location getLocation() {
-        return dummyPlayer.getLocation();
+        return dummyPlayer != null ? dummyPlayer.getLocation() : null;
     }
 
     /**
      * Safely despawns the dummy player entity.
      */
     public void despawn() {
-        dummyPlayer.remove();
+        if (dummyPlayer != null) {
+            dummyPlayer.remove();
+        }
     }
 
     // ========================================================================
@@ -151,12 +153,12 @@ public class DummySession {
 
     /** @return true if the dummy is currently spawned in the world */
     public boolean isSpawned() {
-        return dummyPlayer.isSpawned();
+        return dummyPlayer != null && dummyPlayer.isSpawned();
     }
 
     /** @return custom display name if set */
     public String getCustomName() {
-        return dummyPlayer.getCustomName();
+        return dummyPlayer != null ? dummyPlayer.getCustomName() : null;
     }
 
     /** @return authoritative formatted display name (e.g. "[AFK] Afkin" or "[AFK] JustRyt") */
@@ -166,7 +168,7 @@ public class DummySession {
 
     /** @return custom skin username if set */
     public String getSkinName() {
-        return dummyPlayer.getSkinName();
+        return dummyPlayer != null ? dummyPlayer.getSkinName() : null;
     }
 
     @Override

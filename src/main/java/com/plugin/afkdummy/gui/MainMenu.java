@@ -96,8 +96,12 @@ public class MainMenu extends MenuFramework {
             }
 
             // Slot 11 — Change Name
-            DummySession primarySession = sessions.get(0);
-            String currentCustomName = primarySession.getFormattedDisplayName();
+            DummySession targetSession = dummyManager.findNearestSession(sessions, viewer.getLocation());
+            if (targetSession == null) {
+                targetSession = sessions.get(0);
+            }
+            final java.util.UUID targetSessionId = targetSession.getSessionId();
+            String currentCustomName = targetSession.getFormattedDisplayName();
 
             setItem(11, createItem(Material.NAME_TAG,
                     "§e§lChange Name",
@@ -116,20 +120,22 @@ public class MainMenu extends MenuFramework {
                 plugin.getInputManager().requestInput(
                         player,
                         com.plugin.afkdummy.gui.InputManager.InputType.RENAME,
-                        primarySession.getSessionId(),
+                        targetSessionId,
                         "Please type the new name for your dummy in chat:",
-                        newName -> {
-                            if (newName.length() > 32) {
-                                newName = newName.substring(0, 32);
+                        rawInput -> {
+                            String newName = AFKDummyPlugin.sanitizeCustomNameInput(rawInput);
+                            if (newName.isEmpty()) {
+                                player.sendMessage("§c§l✕ §cPlease enter a valid dummy name.");
+                                return;
                             }
-                            if (dummyManager.setDummyNameForOwner(player, newName)) {
+                            if (dummyManager.setDummyName(targetSessionId, newName)) {
                                 String formattedName = com.plugin.afkdummy.entity.DummyPlayer.formatDisplayName(newName);
                                 player.sendMessage("§a§l✓ §aUpdated dummy display name to: §f" + formattedName);
                                 try {
                                     player.playSound(player.getLocation(), org.bukkit.Sound.ENTITY_PLAYER_LEVELUP, 1.0f, 1.2f);
                                 } catch (Throwable ignored) {}
                             } else {
-                                player.sendMessage("§c§l✕ §cNo active dummy found to rename.");
+                                player.sendMessage("§c§l✕ §cThat dummy is no longer active.");
                             }
                         }
                 );
@@ -172,8 +178,8 @@ public class MainMenu extends MenuFramework {
             ));
 
             // Slot 13 — Change Skin
-            String currentSkinName = primarySession.getSkinName() != null && !primarySession.getSkinName().isEmpty()
-                    ? primarySession.getSkinName()
+            String currentSkinName = targetSession.getSkinName() != null && !targetSession.getSkinName().isEmpty()
+                    ? targetSession.getSkinName()
                     : viewer.getName() + " (Default)";
 
             setItem(13, createItem(Material.PLAYER_HEAD,
@@ -193,20 +199,21 @@ public class MainMenu extends MenuFramework {
                 plugin.getInputManager().requestInput(
                         player,
                         com.plugin.afkdummy.gui.InputManager.InputType.CHANGE_SKIN,
-                        primarySession.getSessionId(),
+                        targetSessionId,
                         "Please type the Minecraft username whose skin you want to apply:",
                         skinUsername -> {
-                            if (!skinUsername.matches("^[a-zA-Z0-9_]{1,16}$")) {
+                            if (!com.plugin.afkdummy.util.SkinUtil.isValidMinecraftUsername(skinUsername)) {
                                 player.sendMessage("§c§l✕ §cInvalid Minecraft username: §f" + skinUsername);
                                 return;
                             }
-                            if (dummyManager.setDummySkinForOwner(player, skinUsername)) {
-                                player.sendMessage("§a§l✓ §aFetching and applying skin from §f" + skinUsername + "§a...");
+                            String cleanedSkin = skinUsername.trim();
+                            if (dummyManager.setDummySkin(targetSessionId, cleanedSkin)) {
+                                player.sendMessage("§a§l✓ §aFetching and applying skin from §f" + cleanedSkin + "§a...");
                                 try {
                                     player.playSound(player.getLocation(), org.bukkit.Sound.ENTITY_PLAYER_LEVELUP, 1.0f, 1.2f);
                                 } catch (Throwable ignored) {}
                             } else {
-                                player.sendMessage("§c§l✕ §cNo active dummy found to update.");
+                                player.sendMessage("§c§l✕ §cThat dummy is no longer active.");
                             }
                         }
                 );

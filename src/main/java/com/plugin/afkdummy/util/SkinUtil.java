@@ -37,9 +37,22 @@ public final class SkinUtil {
 
     private static final String PROFILE_URL = "https://api.mojang.com/users/profiles/minecraft/%s";
     private static final ConcurrentHashMap<String, UUID> NAME_TO_UUID_CACHE = new ConcurrentHashMap<>();
+    private static final java.util.regex.Pattern VALID_USERNAME_PATTERN =
+            java.util.regex.Pattern.compile("^[a-zA-Z0-9_]{1,16}$");
+    private static final int MAX_CACHE_SIZE = 1000;
 
     private SkinUtil() {
         throw new UnsupportedOperationException("Utility class cannot be instantiated");
+    }
+
+    /**
+     * Checks whether a string is a valid Minecraft username (1-16 alphanumeric or underscore characters).
+     *
+     * @param username the candidate username
+     * @return true if valid
+     */
+    public static boolean isValidMinecraftUsername(String username) {
+        return username != null && VALID_USERNAME_PATTERN.matcher(username.trim()).matches();
     }
 
     /**
@@ -50,25 +63,32 @@ public final class SkinUtil {
      * @param plugin   the owning plugin instance for scheduling
      */
     public static void fetchSkinByNameAsync(String username, Consumer<Property> callback, Plugin plugin) {
-        if (username == null || username.trim().isEmpty()) {
+        if (callback == null) {
+            return;
+        }
+        if (!isValidMinecraftUsername(username)) {
             callback.accept(null);
             return;
         }
 
-        UUID cachedUUID = NAME_TO_UUID_CACHE.get(username.toLowerCase());
+        String normalized = username.trim();
+        UUID cachedUUID = NAME_TO_UUID_CACHE.get(normalized.toLowerCase());
         if (cachedUUID != null) {
             fetchSkinAsync(cachedUUID, callback, plugin);
             return;
         }
 
-        if (!plugin.isEnabled()) {
+        if (plugin == null || !plugin.isEnabled()) {
             return;
         }
 
         Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-            UUID resolved = resolveUUIDByUsername(username, plugin);
+            UUID resolved = resolveUUIDByUsername(normalized, plugin);
             if (resolved != null) {
-                NAME_TO_UUID_CACHE.put(username.toLowerCase(), resolved);
+                if (NAME_TO_UUID_CACHE.size() >= MAX_CACHE_SIZE) {
+                    NAME_TO_UUID_CACHE.clear();
+                }
+                NAME_TO_UUID_CACHE.put(normalized.toLowerCase(), resolved);
                 fetchSkinAsync(resolved, callback, plugin);
             } else {
                 if (plugin.isEnabled()) {
@@ -83,6 +103,9 @@ public final class SkinUtil {
      */
     private static UUID resolveUUIDByUsername(String username, Plugin plugin) {
         try {
+            if (!isValidMinecraftUsername(username)) {
+                return null;
+            }
             String url = String.format(PROFILE_URL, username.trim());
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(url))
@@ -95,14 +118,16 @@ public final class SkinUtil {
                 String body = response.body();
                 if (body != null && body.trim().startsWith("{")) {
                     JsonObject json = JsonParser.parseString(body).getAsJsonObject();
-                    if (json.has("id")) {
+                    if (json.has("id") && !json.get("id").isJsonNull()) {
                         String idStr = json.get("id").getAsString();
-                        // Format UUID with dashes (8-4-4-4-12)
-                        String formatted = idStr.replaceFirst(
-                                "(\\w{8})(\\w{4})(\\w{4})(\\w{4})(\\w{12})",
-                                "$1-$2-$3-$4-$5"
-                        );
-                        return UUID.fromString(formatted);
+                        if (idStr != null && idStr.length() == 32) {
+                            // Format UUID with dashes (8-4-4-4-12)
+                            String formatted = idStr.replaceFirst(
+                                    "(\\w{8})(\\w{4})(\\w{4})(\\w{4})(\\w{12})",
+                                    "$1-$2-$3-$4-$5"
+                            );
+                            return UUID.fromString(formatted);
+                        }
                     }
                 }
             }
@@ -121,19 +146,29 @@ public final class SkinUtil {
      * @param plugin     the owning plugin instance for scheduling
      */
     public static void fetchSkinAsync(UUID playerUUID, Consumer<Property> callback, Plugin plugin) {
+        if (callback == null) {
+            return;
+        }
+        if (playerUUID == null) {
+            callback.accept(null);
+            return;
+        }
         Property cached = SKIN_CACHE.get(playerUUID);
         if (cached != null) {
             callback.accept(cached);
             return;
         }
 
-        if (!plugin.isEnabled()) {
+        if (plugin == null || !plugin.isEnabled()) {
             return;
         }
 
         Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
             Property result = fetchSkinBlocking(playerUUID, plugin);
             if (result != null) {
+                if (SKIN_CACHE.size() >= MAX_CACHE_SIZE) {
+                    SKIN_CACHE.clear();
+                }
                 SKIN_CACHE.put(playerUUID, result);
             }
 
@@ -186,11 +221,19 @@ public final class SkinUtil {
             for (JsonElement element : properties) {
                 if (!element.isJsonObject()) continue;
                 JsonObject prop = element.getAsJsonObject();
-                if (prop.has("name") && "textures".equals(prop.get("name").getAsString())) {
-                    String value = prop.has("value") ? prop.get("value").getAsString() : "";
-                    String signature = prop.has("signature")
-                            ? prop.get("signature").getAsString()
+                if (prop.has("name") && !prop.get("name").isJsonNull() && "textures".equals(prop.get("name").getAsString())) {
+                    String value = (prop.has("value") && !prop.get("value").isJsonNull())
+                            ? prop.get("value").getAsString()
                             : "";
+                    if (value.isEmpty()) {
+                        continue;
+                    }
+                    String signature = (prop.has("signature") && !prop.get("signature").isJsonNull())
+                            ? prop.get("signature").getAsString()
+                            : null;
+                    if (signature != null && signature.isEmpty()) {
+                        signature = null;
+                    }
                     return new Property("textures", value, signature);
                 }
             }
@@ -205,31 +248,21 @@ public final class SkinUtil {
         }
     }
 
-    private static final sun.misc.Unsafe UNSAFE;
-    private static final long PROPERTY_MAP_PROPERTIES_OFFSET;
+    private static final java.lang.reflect.Field PROPERTY_MAP_PROPERTIES_FIELD;
 
     static {
-        sun.misc.Unsafe unsafe = null;
-        long pmOffset = -1;
-        try {
-            java.lang.reflect.Field f = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
-            f.setAccessible(true);
-            unsafe = (sun.misc.Unsafe) f.get(null);
-        } catch (Throwable ignored) {}
-
-        if (unsafe != null) {
-            for (java.lang.reflect.Field field : com.mojang.authlib.properties.PropertyMap.class.getDeclaredFields()) {
-                if (!java.lang.reflect.Modifier.isStatic(field.getModifiers()) &&
-                        ("properties".equals(field.getName()) || com.google.common.collect.Multimap.class.isAssignableFrom(field.getType()))) {
-                    try {
-                        pmOffset = unsafe.objectFieldOffset(field);
-                    } catch (Throwable ignored) {}
-                    break;
-                }
+        java.lang.reflect.Field foundField = null;
+        for (java.lang.reflect.Field field : com.mojang.authlib.properties.PropertyMap.class.getDeclaredFields()) {
+            if (!java.lang.reflect.Modifier.isStatic(field.getModifiers()) &&
+                    ("properties".equals(field.getName()) || com.google.common.collect.Multimap.class.isAssignableFrom(field.getType()))) {
+                try {
+                    field.setAccessible(true);
+                    foundField = field;
+                } catch (Throwable ignored) {}
+                break;
             }
         }
-        UNSAFE = unsafe;
-        PROPERTY_MAP_PROPERTIES_OFFSET = pmOffset;
+        PROPERTY_MAP_PROPERTIES_FIELD = foundField;
     }
 
     /**
@@ -240,24 +273,40 @@ public final class SkinUtil {
     }
 
     /**
+     * Returns a new {@link GameProfile} with the given skin texture property applied,
+     * preserving all other properties and without mutating the original profile or {@link com.mojang.authlib.properties.PropertyMap#EMPTY}.
+     */
+    public static GameProfile withSkin(GameProfile profile, Property textures) {
+        if (profile == null || textures == null) return profile;
+        com.google.common.collect.Multimap<String, Property> mutable =
+                com.google.common.collect.HashMultimap.create(profile.properties());
+        mutable.removeAll("textures");
+        mutable.put("textures", textures);
+        return new GameProfile(profile.id(), profile.name(), new com.mojang.authlib.properties.PropertyMap(mutable));
+    }
+
+    /**
      * Applies a skin texture property to a GameProfile.
      * <p>
      * Handles immutable PropertyMap instances by updating the underlying delegate
-     * multimap field inside the PropertyMap via Unsafe.
+     * multimap field via reflection. Refuses to mutate the shared global
+     * {@link com.mojang.authlib.properties.PropertyMap#EMPTY} singleton.
      * </p>
      */
     public static void applySkin(GameProfile profile, Property textures) {
         if (profile == null || textures == null) return;
         try {
             com.mojang.authlib.properties.PropertyMap properties = getProperties(profile);
-            if (properties == null) return;
+            if (properties == null || properties == com.mojang.authlib.properties.PropertyMap.EMPTY) {
+                return;
+            }
 
             try {
                 properties.removeAll("textures");
                 properties.put("textures", textures);
                 return;
             } catch (UnsupportedOperationException ignored) {
-                // Immutable multimap in modern AuthLib, fallback to Unsafe
+                // Immutable multimap in modern AuthLib, fallback to updating delegate field
             }
 
             com.google.common.collect.Multimap<String, Property> mutable =
@@ -265,8 +314,8 @@ public final class SkinUtil {
             mutable.removeAll("textures");
             mutable.put("textures", textures);
 
-            if (UNSAFE != null && PROPERTY_MAP_PROPERTIES_OFFSET != -1) {
-                UNSAFE.putObject(properties, PROPERTY_MAP_PROPERTIES_OFFSET, mutable);
+            if (PROPERTY_MAP_PROPERTIES_FIELD != null) {
+                PROPERTY_MAP_PROPERTIES_FIELD.set(properties, mutable);
             }
         } catch (Exception e) {
             throw new RuntimeException("Failed to apply skin to GameProfile", e);

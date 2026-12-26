@@ -90,6 +90,8 @@ class ConfigManagerTest {
             "MINECRAFT:DIAMOND, DIAMOND",
             "minecraft:gold_ingot, GOLD_INGOT",
             "MINECRAFT:EMERALD, EMERALD",
+            "AIR, DIAMOND",
+            "WATER, DIAMOND",
             "INVALID_ITEM_XYZ, DIAMOND"
         })
         void testPaymentItemParsing(String configVal, String expectedMat) {
@@ -98,6 +100,18 @@ class ConfigManagerTest {
 
             ConfigManager cm = new ConfigManager(plugin);
             assertEquals(Material.valueOf(expectedMat), cm.getPaymentItem());
+        }
+
+        @Test
+        @DisplayName("calculateCost clamps overflow and returns 0 for non-positive hours")
+        void testCalculateCostOverflowAndBounds() {
+            when(config.getString(anyString(), anyString())).thenReturn("DIAMOND");
+            when(config.getInt("settings.cost-per-hour", 5)).thenReturn(Integer.MAX_VALUE / 2);
+
+            ConfigManager cm = new ConfigManager(plugin);
+            assertEquals(0, cm.calculateCost(0));
+            assertEquals(0, cm.calculateCost(-3));
+            assertEquals(Integer.MAX_VALUE, cm.calculateCost(10));
         }
     }
 

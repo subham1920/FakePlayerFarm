@@ -7,8 +7,10 @@ import org.bukkit.Location;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.PrintWriter;
-import java.text.SimpleDateFormat;
-import java.util.Date;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.UUID;
 import java.util.logging.Level;
 
@@ -29,7 +31,8 @@ import java.util.logging.Level;
  */
 public final class DebugLogger {
 
-    private static final SimpleDateFormat DATE_FORMAT = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS");
+    private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS")
+            .withZone(ZoneId.systemDefault());
     private static File debugFile;
     private static PrintWriter writer;
     private static AFKDummyPlugin plugin;
@@ -38,12 +41,20 @@ public final class DebugLogger {
         throw new UnsupportedOperationException("Utility class");
     }
 
+    private static String nowFormatted() {
+        return DATE_FORMAT.format(Instant.now());
+    }
+
     /**
      * Initializes the debug logger session and creates a fresh latest-debug.txt.
      */
     public static synchronized void init(AFKDummyPlugin pl) {
         plugin = pl;
         try {
+            if (writer != null) {
+                writer.close();
+                writer = null;
+            }
             File dataFolder = plugin.getDataFolder();
             if (!dataFolder.exists()) {
                 dataFolder.mkdirs();
@@ -54,9 +65,9 @@ public final class DebugLogger {
                 debugFile.delete();
             }
 
-            writer = new PrintWriter(new FileWriter(debugFile, false), true);
+            writer = new PrintWriter(new FileWriter(debugFile, StandardCharsets.UTF_8, false), true);
 
-            String time = DATE_FORMAT.format(new Date());
+            String time = nowFormatted();
             String version = plugin.getDescription().getVersion();
             String serverVersion = Bukkit.getVersion();
             String bukkitVersion = Bukkit.getBukkitVersion();
@@ -72,8 +83,6 @@ public final class DebugLogger {
             writer.println("Bukkit/Paper API:      " + bukkitVersion);
             writer.println("Java Version:          " + javaVersion);
             writer.println("Operating System:      " + os);
-            writer.println("Branch:                debug");
-            writer.println("Base Commit:           a85243c");
             writer.println("============================================================");
             writer.println();
             writer.flush();
@@ -209,7 +218,7 @@ public final class DebugLogger {
     }
 
     private static synchronized void writeEntry(String category, String message) {
-        String timestamp = DATE_FORMAT.format(new Date());
+        String timestamp = nowFormatted();
         String line = String.format("[%s] [%-15s] %s", timestamp, category, message);
 
         if (writer != null) {
@@ -225,7 +234,7 @@ public final class DebugLogger {
         if (writer != null) {
             writer.println();
             writer.println("============================================================");
-            writer.println("PLUGIN SHUTDOWN — END OF DEBUG SESSION: " + DATE_FORMAT.format(new Date()));
+            writer.println("PLUGIN SHUTDOWN — END OF DEBUG SESSION: " + nowFormatted());
             writer.println("============================================================");
             writer.flush();
             writer.close();

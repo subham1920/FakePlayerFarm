@@ -82,6 +82,26 @@ class StorageManagerTest {
         }
 
         @Test
+        @DisplayName("loadSync filters out entries with missing or invalid owner UUID")
+        void testLoadSyncFiltersCorruptEntries() throws Exception {
+            UUID validOwner = UUID.randomUUID();
+            UUID validSession = UUID.randomUUID();
+            String json = """
+            [
+              null,
+              {"sessionId": "%s", "ownerUniqueId": "invalid-uuid", "ownerName": "Bad"},
+              {"sessionId": "%s", "ownerUniqueId": "%s", "ownerName": "Steve", "worldName": "world", "expirationTimestamp": 9999999999999}
+            ]
+            """.formatted(UUID.randomUUID(), validSession, validOwner);
+            Files.writeString(new File(dataFolder, "dummies.json").toPath(), json);
+
+            StorageManager sm = new StorageManager(plugin);
+            sm.loadSync();
+            assertEquals(1, sm.size());
+            assertTrue(sm.getBySession(validSession).isPresent());
+        }
+
+        @Test
         @DisplayName("saveAsync when plugin disabled saves synchronously")
         void testSaveAsyncDisabled() {
             when(plugin.isEnabled()).thenReturn(false);

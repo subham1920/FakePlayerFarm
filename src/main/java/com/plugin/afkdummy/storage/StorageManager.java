@@ -64,7 +64,11 @@ public class StorageManager {
                 synchronized (dataList) {
                     dataList.clear();
                     if (loaded != null) {
-                        dataList.addAll(loaded);
+                        for (DummyData entry : loaded) {
+                            if (entry != null && entry.getOwnerUUID() != null) {
+                                dataList.add(entry);
+                            }
+                        }
                     }
                 }
                 plugin.getLogger().info("Loaded " + dataList.size() + " dummy session(s) from storage.");
@@ -124,9 +128,10 @@ public class StorageManager {
                 Files.move(tempFile.toPath(), dataFile.toPath(),
                         StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (IOException e) {
-                // If atomic move fails (e.g. filesystem limitations), fallback to direct write
+                // If atomic move fails (e.g. filesystem limitations), fallback to direct write and clean temp file
                 try {
                     Files.writeString(dataFile.toPath(), jsonContent, StandardCharsets.UTF_8);
+                    Files.deleteIfExists(tempFile.toPath());
                 } catch (IOException ex) {
                     plugin.getLogger().log(Level.SEVERE, "Failed to save dummies.json!", ex);
                 }
@@ -140,6 +145,7 @@ public class StorageManager {
      * @param data the dummy data to add
      */
     public void addEntry(DummyData data) {
+        if (data == null) return;
         synchronized (dataList) {
             dataList.add(data);
         }
@@ -154,6 +160,7 @@ public class StorageManager {
      * @return true if an entry was removed
      */
     public boolean removeEntry(UUID sessionId, boolean save) {
+        if (sessionId == null) return false;
         boolean removed;
         synchronized (dataList) {
             removed = dataList.removeIf(d -> sessionId.equals(d.getSessionId()));
@@ -182,6 +189,7 @@ public class StorageManager {
      * @return count of entries removed
      */
     public int removeByOwner(UUID ownerUUID, boolean save) {
+        if (ownerUUID == null) return 0;
         int removed;
         synchronized (dataList) {
             int before = dataList.size();
@@ -201,6 +209,7 @@ public class StorageManager {
      * @return an Optional containing the data if found
      */
     public Optional<DummyData> getBySession(UUID sessionId) {
+        if (sessionId == null) return Optional.empty();
         synchronized (dataList) {
             return dataList.stream()
                     .filter(d -> sessionId.equals(d.getSessionId()))
@@ -216,7 +225,7 @@ public class StorageManager {
      * @return true if an entry was found and updated
      */
     public boolean updateLocation(UUID sessionId, org.bukkit.Location newLocation) {
-        if (newLocation == null || newLocation.getWorld() == null) {
+        if (sessionId == null || newLocation == null || newLocation.getWorld() == null) {
             return false;
         }
         boolean updated = false;
@@ -248,6 +257,7 @@ public class StorageManager {
      * @return true if an entry was found and updated
      */
     public boolean updateCustomName(UUID sessionId, String customName) {
+        if (sessionId == null) return false;
         boolean updated = false;
         synchronized (dataList) {
             for (DummyData data : dataList) {
@@ -272,6 +282,7 @@ public class StorageManager {
      * @return true if an entry was found and updated
      */
     public boolean updateSkinName(UUID sessionId, String skinName) {
+        if (sessionId == null) return false;
         boolean updated = false;
         synchronized (dataList) {
             for (DummyData data : dataList) {
@@ -295,6 +306,7 @@ public class StorageManager {
      * @return list of dummy data entries for this owner
      */
     public List<DummyData> getEntriesByOwner(UUID ownerUUID) {
+        if (ownerUUID == null) return Collections.emptyList();
         synchronized (dataList) {
             return dataList.stream()
                     .filter(d -> ownerUUID.toString().equals(d.getOwnerUniqueId()))

@@ -1,10 +1,10 @@
 # ✦ AFK Dummy (FakePlayerFarm) ✦
 
-![Minecraft Version](https://img.shields.io/badge/Minecraft-1.21%2B-brightgreen.svg)
-![Platform](https://img.shields.io/badge/Platform-PaperMC%2026.2-blue.svg)
+![Minecraft Version](https://img.shields.io/badge/Minecraft-26.1%20--%2026.4.1-brightgreen.svg)
+![Platform](https://img.shields.io/badge/Platform-PaperMC%2026.1--26.4.1-blue.svg)
 ![Java](https://img.shields.io/badge/Java-25-orange.svg)
-![Build](https://img.shields.io/badge/Tests-1664%20Passing-success.svg)
-![Version](https://img.shields.io/badge/Version-v1.0.3-purple.svg)
+![Build](https://img.shields.io/badge/Tests-1706%20Passing-success.svg)
+![Version](https://img.shields.io/badge/Version-v1.0.5-purple.svg)
 
 A high-performance PaperMC plugin that spawns **true NMS `ServerPlayer` fake player entities**. Unlike conventional chunk-loaders (`Chunk#setForceLoaded`), AFK dummies fully participate in the server's simulation loop, triggering **crop growth (random block ticks)**, **farm mechanics**, and **natural mob spawning**.
 
@@ -36,9 +36,11 @@ A high-performance PaperMC plugin that spawns **true NMS `ServerPlayer` fake pla
 | `/afkdummy tp` | `/afkdummy move`, `relocate`, `here` | Teleports your active dummy to your current position |
 | `/afkdummy skin <player>` | — | Sets your dummy's skin to any Minecraft player's skin |
 | `/afkdummy name <text>` | — | Sets a custom visual display name / nametag for your dummy |
+| `/afkdummy bugreport` | `report`, `bug` | Displays bug report contact information |
 | `/afkdummy list` | — | Lists all active dummy sessions *(Admin)* |
 | `/afkdummy reload` | — | Reloads `config.yml` and restarts cleanup tasks *(Admin)* |
 | `/afkdummy despawnall` | — | Force-despawns all active dummies server-wide *(Admin)* |
+| `/afkdummy debug` | — | Runs diagnostic checks and writes `latest-debug.txt` *(Admin)* |
 | `/afkdummy help` | — | Displays admin help information |
 
 ### Permissions
@@ -46,7 +48,8 @@ A high-performance PaperMC plugin that spawns **true NMS `ServerPlayer` fake pla
 | Permission | Default | Description |
 | :--- | :--- | :--- |
 | `afkdummy.use` | `true` | Allows players to use `/afkdummy` and access the GUI |
-| `afkdummy.admin` | `op` | Grants access to admin commands (`reload`, `list`, `despawnall`) |
+| `afkdummy.admin` | `op` | Grants access to admin commands (`reload`, `list`, `despawnall`, `debug`, `help`) |
+| `afkdummy.update` | `op` | Allows receiving plugin update notifications on join |
 
 ---
 
@@ -84,7 +87,7 @@ settings:
 
 ### Prerequisites
 - JDK 25
-- Gradle 9.6.1 (Wrapper included)
+- Gradle 9.7.1 (Wrapper included)
 
 ```bash
 # Clone the repository
@@ -98,7 +101,7 @@ cd FakePlayerFarm
 ./gradlew shadowJar
 ```
 
-The output jar will be located at `build/libs/AFKDummy-1.0.2.jar`.
+The output jar will be located at `build/libs/AFKDummy-1.0.5.jar`.
 
 ---
 

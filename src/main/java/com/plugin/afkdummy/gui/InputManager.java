@@ -70,6 +70,10 @@ public class InputManager implements Listener {
      * Starts the periodic expiry cleanup task.
      */
     public void start() {
+        if (cleanupTask != null) {
+            cleanupTask.cancel();
+            cleanupTask = null;
+        }
         // Run expiry check every 5 seconds (100 ticks)
         cleanupTask = Bukkit.getScheduler().runTaskTimer(plugin, this::cleanupExpired, 100L, 100L);
     }
@@ -122,6 +126,11 @@ public class InputManager implements Listener {
         PendingInput pending = pendingInputs.remove(player.getUniqueId());
         if (pending == null) return;
 
+        if (System.currentTimeMillis() > pending.expiryTimeMs()) {
+            player.sendMessage("§c§l✕ §cInput prompt has timed out. Please try again.");
+            return;
+        }
+
         event.setCancelled(true);
         String rawText = PlainTextComponentSerializer.plainText().serialize(event.message()).trim();
         processInput(player, pending, rawText);
@@ -136,6 +145,11 @@ public class InputManager implements Listener {
         PendingInput pending = pendingInputs.remove(player.getUniqueId());
         if (pending == null) return;
 
+        if (System.currentTimeMillis() > pending.expiryTimeMs()) {
+            player.sendMessage("§c§l✕ §cInput prompt has timed out. Please try again.");
+            return;
+        }
+
         event.setCancelled(true);
         String rawText = event.getMessage().trim();
         processInput(player, pending, rawText);
@@ -145,15 +159,16 @@ public class InputManager implements Listener {
      * Validates and routes player input to the main server thread.
      */
     private void processInput(Player player, PendingInput pending, String rawText) {
-        if (System.currentTimeMillis() > pending.expiryTimeMs()) {
-            player.sendMessage("§c§l✕ §cInput prompt has timed out. Please try again.");
-            return;
-        }
-
         if (rawText.equalsIgnoreCase("cancel") || rawText.equalsIgnoreCase("abort")) {
             player.sendMessage("§e§l✕ §eOperation cancelled.");
             try {
-                player.playSound(player.getLocation(), org.bukkit.Sound.BLOCK_NOTE_BLOCK_BASS, 1.0f, 0.8f);
+                if (plugin != null && plugin.isEnabled()) {
+                    Bukkit.getScheduler().runTask(plugin, () -> {
+                        if (player.isOnline()) {
+                            player.playSound(player.getLocation(), org.bukkit.Sound.BLOCK_NOTE_BLOCK_BASS, 1.0f, 0.8f);
+                        }
+                    });
+                }
             } catch (Throwable ignored) {}
             return;
         }
@@ -164,11 +179,20 @@ public class InputManager implements Listener {
         }
 
         // Dispatch callback on the main Bukkit server thread
-        Bukkit.getScheduler().runTask(plugin, () -> {
-            if (player.isOnline()) {
-                pending.callback().accept(rawText);
-            }
-        });
+        if (plugin != null && plugin.isEnabled()) {
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                if (player.isOnline()) {
+                    pending.callback().accept(rawText);
+                }
+            });
+        }
+    }
+
+    /**
+     * Cancels all pending input prompts.
+     */
+    public void cancelAll() {
+        pendingInputs.clear();
     }
 
     /**
